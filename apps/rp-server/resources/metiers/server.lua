@@ -69,7 +69,7 @@ CreateThread(function()
             local t = get(id)
             if t and (t.nom == "chomeur" or duty[id]) then
                 local pay = Config.metiers[t.nom].grades[t.grade].salaire
-                exports.economie.addMoney(id, pay, "banque")
+                exports.economie.addMoney(id, pay, "banque", "Salaire")
                 Notify(id, "Paie", ("Salaire versé : %s (%s)"):format(money(pay), label(t)), "info")
             end
         end
@@ -223,7 +223,7 @@ RegisterCommand("payerfacture", function(src, args)
         Notify(src, "Factures", "Usage : /payerfacture <n>", "info")
         return
     end
-    if not exports.economie.removeMoney(src, f.montant, "banque") then
+    if not exports.economie.removeMoney(src, f.montant, "banque", "Facture") then
         Notify(src, "Factures", "Solde bancaire insuffisant", "info")
         return
     end

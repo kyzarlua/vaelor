@@ -20,7 +20,16 @@ local function load(id)
     return t
 end
 
-local function save(id, t)
+local function save(id, t, label)
+    local old = json.decode(GetKvp(key(id)) or "{}")
+    local diff = t.banque - (old.banque or t.banque)
+    if diff ~= 0 then
+        t.historique = old.historique or {}
+        table.insert(t.historique, 1, { d = diff, l = label or "Opération", h = os.date("%d/%m %H:%M") })
+        t.historique[Config.historique + 1] = nil
+    else
+        t.historique = old.historique
+    end
     SetKvp(key(id), json.encode(t))
     TriggerClientEvent("rp:argent", id, t.liquide, t.banque)
 end
@@ -74,7 +83,7 @@ exports("getMoney", function(id)
     return t.liquide, t.banque
 end)
 
-exports("addMoney", function(id, n, compte)
+exports("addMoney", function(id, n, compte, label)
     local t = load(id)
     n = amount(n)
     if not t or not n then
@@ -82,11 +91,11 @@ exports("addMoney", function(id, n, compte)
     end
     compte = account_of(compte)
     t[compte] = t[compte] + n
-    save(id, t)
+    save(id, t, label)
     return true
 end)
 
-exports("removeMoney", function(id, n, compte)
+exports("removeMoney", function(id, n, compte, label)
     local t = load(id)
     n = amount(n)
     compte = account_of(compte)
@@ -94,7 +103,7 @@ exports("removeMoney", function(id, n, compte)
         return false
     end
     t[compte] = t[compte] - n
-    save(id, t)
+    save(id, t, label)
     return true
 end)
 
@@ -145,8 +154,8 @@ RegisterCommand("virement", function(src, args)
         return
     end
     from.banque, to.banque = from.banque - n, to.banque + n
-    save(src, from)
-    save(target, to)
+    save(src, from, "Virement à " .. GetPlayerName(target))
+    save(target, to, "Virement de " .. GetPlayerName(src))
     Notify(src, "Banque", ("Virement de %s envoyé à %s"):format(fmt(n), GetPlayerName(target)), "info")
     Notify(target, "Banque", ("Virement reçu de %s : %s"):format(GetPlayerName(src), fmt(n)), "info")
     print(("virement %s : %s -> %s"):format(fmt(n), GetPlayerName(src), GetPlayerName(target)))
@@ -167,7 +176,7 @@ local function move(src, n, from, to, label)
         return
     end
     t[from], t[to] = t[from] - n, t[to] + n
-    save(src, t)
+    save(src, t, label == "depot" and "Dépôt" or "Retrait")
     Notify(src, "Banque", ("Liquide : %s   Banque : %s"):format(fmt(t.liquide), fmt(t.banque)), "info")
 end
 
@@ -188,7 +197,7 @@ RegisterCommand("donnerargent", function(src, args)
     local t = load(target)
     local compte = account_of(args[3])
     t[compte] = t[compte] + n
-    save(target, t)
+    save(target, t, "Crédit administratif")
     Notify(src, "Staff", ("%s reçoit %s (%s)"):format(GetPlayerName(target), fmt(n), compte), "staff")
     print(("[staff] %s donne %s (%s) à %s"):format(src == 0 and "console" or GetPlayerAccount(src), fmt(n), compte, GetPlayerName(target)))
 end, true)
@@ -202,7 +211,7 @@ RegisterCommand("retirerargent", function(src, args)
     local t = load(target)
     local compte = account_of(args[3])
     t[compte] = math.max(0, t[compte] - n)
-    save(target, t)
+    save(target, t, "Débit administratif")
     Notify(src, "Staff", ("%s perd %s (%s)"):format(GetPlayerName(target), fmt(n), compte), "staff")
     print(("[staff] %s retire %s (%s) à %s"):format(src == 0 and "console" or GetPlayerAccount(src), fmt(n), compte, GetPlayerName(target)))
 end, true)
@@ -222,3 +231,14 @@ RegisterCommand("atm", function(src, args)
         Notify(src, "Staff", ("%d distributeur(s). /atm add (ici) · /atm del <n>"):format(#list), "staff")
     end
 end, true)
+
+RegisterCommand("releve", function(src)
+    local t = load(src)
+    if not t then
+        return
+    end
+    Notify(src, "Banque", "Solde : " .. fmt(t.banque), "info")
+    for _, e in ipairs(t.historique or {}) do
+        Notify(src, e.h, ("%s%s  %s"):format(e.d > 0 and "+" or "-", fmt(math.abs(e.d)), e.l), "info")
+    end
+end)

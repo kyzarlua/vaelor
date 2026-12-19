@@ -110,7 +110,7 @@ RegisterCommand("acheterveh", function(src, args)
         Notify(src, "Concession", "Aucune concession à proximité", "info")
         return
     end
-    if not exports.economie.removeMoney(src, m.prix, "banque") then
+    if not exports.economie.removeMoney(src, m.prix, "banque", "Achat véhicule") then
         Notify(src, "Concession", "Solde bancaire insuffisant", "info")
         return
     end

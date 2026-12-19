@@ -93,7 +93,7 @@ RegisterCommand("acheterpropriete", function(src)
         Notify(src, "Immobilier", "Aucune propriété à vendre ici", "info")
         return
     end
-    if not exports.economie.removeMoney(src, p.prix, "banque") then
+    if not exports.economie.removeMoney(src, p.prix, "banque", "Achat " .. p.nom) then
         Notify(src, "Immobilier", "Solde bancaire insuffisant", "info")
         return
     end
@@ -111,7 +111,7 @@ RegisterCommand("vendrepropriete", function(src)
         return
     end
     local back = math.floor(p.prix * Config.revente)
-    exports.economie.addMoney(src, back, "banque")
+    exports.economie.addMoney(src, back, "banque", "Vente " .. p.nom)
     p.proprietaire, p.nomproprio, p.cles, p.coffre = nil, nil, {}, {}
     list[i] = p
     store(list)

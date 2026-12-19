@@ -1,6 +1,6 @@
 local aide = {
     { "Parler", "/me /do /ooc /mp <id> /r /radio /des /pub /twt" },
-    { "Argent", "/argent /payer /virement /depot /retrait" },
+    { "Argent", "/argent /payer /virement /depot /retrait /releve" },
     { "Métier", "/metier /service /urgence /facture /factures /payerfacture /societe /recruter /virer" },
     { "Inventaire", "/inv /utiliser /donner /jeter /acheter /fouiller" },
     { "Véhicules", "/concession /acheterveh /vehicules /cles /cederveh /plaque" },
