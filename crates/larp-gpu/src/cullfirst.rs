@@ -65,6 +65,30 @@ pub(crate) fn of_container(stage: &str, container: &[u8]) -> bool {
 /// Whether a program draws the title's shadows, by its name (`CS_`/`MS_`/`VS_`/`PS_` programs of
 /// cascaded, cached, local and tiled shadows): its pipeline is waited for, never skipped while it is made
 /// ([`shadow_wait`]).
+pub(crate) fn hidden_container(stage: &str, container: &[u8]) -> bool {
+    static HIDDEN: OnceLock<Vec<String>> = OnceLock::new();
+    let hidden = HIDDEN.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| std::fs::read_to_string(exe.with_file_name("skip-programs.txt")).ok())
+            .map(|text| {
+                text.lines()
+                    .map(|line| line.trim().to_ascii_lowercase())
+                    .filter(|line| !line.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let Some(name) = program_name(container) else {
+        return false;
+    };
+    if hidden.iter().any(|line| line == "?") {
+        tracing::info!(stage, name, "program");
+    }
+    let lower = name.to_ascii_lowercase();
+    hidden.iter().any(|line| lower.contains(line.as_str()))
+}
+
 pub(crate) fn shadow_container(container: &[u8]) -> bool {
     program_name(container).is_some_and(|n| n.contains("Shadow"))
 }

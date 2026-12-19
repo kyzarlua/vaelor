@@ -371,6 +371,10 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: as above.
+    if unsafe { skip_breakpoint(&mut *(*info).ContextRecord, &*(*info).ExceptionRecord) } {
+        return -1;
+    }
+    // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         unsafe { crate::fixup_miss::report(&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
         // SAFETY: as above.
@@ -397,6 +401,27 @@ fn writes_zero(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTIO
 fn kills(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD) -> bool {
     let sites = KILL_SITES.each_ref().map(|s| s.load(std::sync::atomic::Ordering::Relaxed));
     writes_zero(record) && at_kill_site(sites, record.ExceptionAddress as usize)
+}
+
+unsafe fn skip_breakpoint(
+    context: &mut CONTEXT,
+    record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if record.ExceptionCode != EXCEPTION_BREAKPOINT
+        || !*ON.get_or_init(|| {
+            std::env::var_os("LARP_SKIP_BREAKPOINTS").is_some()
+                || std::env::current_exe().is_ok_and(|exe| exe.with_file_name("rp.ini").exists())
+        })
+    {
+        return false;
+    }
+    let at = record.ExceptionAddress as usize;
+    if !readable(at, 1) || unsafe { *(at as *const u8) } != 0xCC {
+        return false;
+    }
+    context.Rip = at as u64 + 1;
+    true
 }
 
 static KILL_SITES: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];

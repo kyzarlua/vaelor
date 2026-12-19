@@ -1,8 +1,10 @@
-use std::collections::HashMap;
+mod resources;
+
+use std::collections::{BTreeMap, HashMap};
 use std::collections::hash_map::RandomState;
 use std::fs::OpenOptions;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{BufRead, ErrorKind, Write};
+use std::io::{BufRead, Write};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -68,6 +70,7 @@ struct Server {
     game_rate: f64,
     utc_offset: i64,
     country: Option<String>,
+    lua: resources::Host,
 }
 
 fn valid_part(s: &str) -> bool {
@@ -269,6 +272,13 @@ impl Server {
             "DELETE" => self.delete(from, rest),
             "PLAY" => self.play(from, rest),
             "BYE" => self.leave(from),
+            "EVENT" => {
+                let Some(id) = self.players.get(&from).filter(|p| p.character.is_some()).map(|p| p.id) else { return };
+                let (name, payload) = rest.split_once('\t').unwrap_or((rest, "[]"));
+                self.sync_lua();
+                self.lua.net(id, name, payload);
+                self.apply_lua();
+            }
             _ => {}
         }
     }
@@ -286,6 +296,18 @@ impl Server {
             Some(m) => (word(m, 0).to_lowercase(), after_words(m, 1).to_string()),
             None => (String::new(), message.clone()),
         };
+        let id = self.players.get(&from).map_or(0, |p| p.id);
+        if self.lua_event::<Option<bool>>("chatMessage", (id, name.clone(), message.clone())).flatten() == Some(false) {
+            return;
+        }
+        if !cmd.is_empty() {
+            self.sync_lua();
+            let done = self.lua.command(id, &cmd, &arg);
+            self.apply_lua();
+            if done {
+                return;
+            }
+        }
         match cmd.as_str() {
             "" => self.near(from, &format!("LINE say\t{name}\t{arg}")),
             "me" if !arg.is_empty() => self.near(from, &format!("LINE me\t* {name}\t{arg}")),
@@ -304,8 +326,65 @@ impl Server {
             "profil" => self.show_profile(from, &arg),
             "r" if !arg.is_empty() => self.radio(from, &name, &arg),
             _ if self.staff_role(from).is_some() && self.admin(Some(from), &cmd, &arg) => {}
-            _ => self.send(from, HELP),
+            _ => {
+                self.send(from, HELP);
+                let extra = self.lua.commands();
+                let visible: Vec<String> = extra
+                    .split(' ')
+                    .filter(|c| !c.is_empty() && (!c.starts_with('*') || self.staff_role(from).is_some()))
+                    .map(|c| format!("/{}", c.trim_start_matches('*')))
+                    .collect();
+                if !visible.is_empty() {
+                    self.send(from, &format!("LINE info\t\tServeur : {}", visible.join(" ")));
+                }
+            }
         }
+    }
+
+    fn sync_lua(&self) {
+        let staff = lines(&self.path("staff.txt"));
+        let views: BTreeMap<u32, resources::View> = self
+            .players
+            .values()
+            .map(|p| {
+                let role = staff.iter().find(|l| word(l, 0) == p.account).map(|l| word(l, 1).to_string());
+                (p.id, resources::View { account: p.account.clone(), name: p.character.clone(), pos: p.pos, role })
+            })
+            .collect();
+        self.lua.sync(views, self.game_time());
+    }
+
+    fn apply_lua(&mut self) {
+        for action in self.lua.take() {
+            match action {
+                resources::Action::Line(id, line) | resources::Action::Client(id, line) => {
+                    for (addr, p) in &self.players {
+                        if p.character.is_some() && (id < 0 || i64::from(p.id) == id) {
+                            self.send(*addr, &line);
+                        }
+                    }
+                    if id == 0 && line.starts_with("LINE ") {
+                        let fields: Vec<&str> = line.splitn(3, '\t').skip(1).filter(|f| !f.is_empty()).collect();
+                        println!("{}", fields.join(" : "));
+                    }
+                }
+                resources::Action::Drop(id, reason) => {
+                    if let Some(addr) = self.players.iter().find(|(_, p)| p.id == id).map(|(a, _)| *a) {
+                        self.send(addr, &format!("DENIED {reason}"));
+                        self.log(&format!("[lua] expulsion id {id} ({reason})"));
+                        self.leave(addr);
+                    }
+                }
+                resources::Action::Log(text) => self.log(&text),
+            }
+        }
+    }
+
+    fn lua_event<R: mlua::FromLuaMulti>(&mut self, name: &str, args: impl mlua::IntoLuaMulti) -> Option<R> {
+        self.sync_lua();
+        let r = self.lua.event(name, args);
+        self.apply_lua();
+        r
     }
 
     fn advert(&mut self, from: SocketAddr, name: &str, kind: &str, text: &str) {
@@ -452,6 +531,11 @@ impl Server {
         for file in BACKUP_FILES {
             if self.path(file).exists() {
                 let _ = std::fs::copy(self.path(file), dir.join(file));
+            }
+        }
+        for entry in std::fs::read_dir(self.path("donnees")).into_iter().flatten().flatten() {
+            if std::fs::create_dir_all(dir.join("donnees")).is_ok() {
+                let _ = std::fs::copy(entry.path(), dir.join("donnees").join(entry.file_name()));
             }
         }
         let mut days: Vec<PathBuf> = std::fs::read_dir(&root)
@@ -758,6 +842,8 @@ impl Server {
             player.character = Some(name.clone());
         }
         self.send(from, &format!("PLAYING {name}"));
+        let id = self.players.get(&from).map_or(0, |p| p.id);
+        self.lua_event::<()>("characterSelected", (id, name.clone()));
         if let Some((_, when, title)) = self.upcoming().into_iter().next() {
             self.send(from, &format!("LINE event\t[Événement]\tProchain : {title}, le {when}"));
         }
@@ -799,7 +885,8 @@ impl Server {
         let (raw_name, token) = rest.split_once('\t').unwrap_or((rest, ""));
         let account = clean_name(raw_name);
         let token: String = token.chars().filter(char::is_ascii_alphanumeric).take(TOKEN_MAX).collect();
-        if let Some(reason) = self.refused(&account, &token, from.ip()) {
+        let lua_refusal = self.lua_event::<Option<String>>("playerConnecting", (account.clone(), from.ip().to_string())).flatten();
+        if let Some(reason) = lua_refusal.or_else(|| self.refused(&account, &token, from.ip())) {
             self.send(from, &format!("DENIED {reason}"));
             return;
         }
@@ -818,16 +905,20 @@ impl Server {
         self.log(&format!("+ {account}{role} ({from}) id {id}, {}/{MAX_PLAYERS}", self.players.len() + 1));
         self.send(from, &format!("WELCOME {id} {MAX_PLAYERS}"));
         self.chars(from, &account);
-        self.players
-            .insert(from, Player { id, account, character: None, pos: [0.0; 3], seen: Instant::now(), radio: None, pub_at: None });
+        self.players.insert(
+            from,
+            Player { id, account: account.clone(), character: None, pos: [0.0; 3], seen: Instant::now(), radio: None, pub_at: None },
+        );
+        self.lua_event::<()>("playerJoined", (id, account));
     }
 
     fn leave(&mut self, from: SocketAddr) {
         if let Some(player) = self.players.remove(&from) {
             self.log(&format!("- {} ({from}), {}/{MAX_PLAYERS}", player.account, self.players.len()));
-            if let Some(name) = player.character {
+            if let Some(name) = &player.character {
                 self.broadcast(&format!("LEAVE {name}"));
             }
+            self.lua_event::<()>("playerDropped", (player.id, player.account, player.character));
         }
     }
 
@@ -855,13 +946,46 @@ impl Server {
     fn command(&mut self, line: &str) {
         let line = line.trim();
         let (verb, rest) = (word(line, 0).to_string(), after_words(line, 1).to_string());
+        match verb.as_str() {
+            "start" | "ensure" | "restart" => {
+                let result = self.lua.start(&rest);
+                self.apply_lua();
+                if let Err(e) = result {
+                    println!("{rest} : {e}");
+                }
+                return;
+            }
+            "stop" => {
+                if !self.lua.stop(&rest) {
+                    println!("{rest} n'est pas démarrée");
+                }
+                self.apply_lua();
+                return;
+            }
+            "resources" => {
+                let available = self.lua.available();
+                for name in &available {
+                    let on = if self.lua.started.contains(name) { "démarrée" } else { "arrêtée" };
+                    println!("{name} : {on}");
+                }
+                println!("Commandes Lua : {}", self.lua.commands());
+                return;
+            }
+            _ => {}
+        }
+        self.sync_lua();
+        let done = !verb.is_empty() && self.lua.command(0, &verb, &rest);
+        self.apply_lua();
+        if done {
+            return;
+        }
         if verb == "list" {
             for p in self.players.values() {
                 let role = self.role(&p.account).unwrap_or_default();
                 println!("{} {} {} {role}", p.id, p.account, p.character.as_deref().unwrap_or("(menu)"));
             }
         } else if !verb.is_empty() && !self.admin(None, &verb, &rest) {
-            println!("Commandes : list, kick <id> [raison], ban <id> [raison], unban <compte|ip>, wl [add|del <compte>], annonce <texte>, heure HH:MM, date AAAA-MM-JJ, event [add AAAA-MM-JJ HH:MM titre | del <n>]");
+            println!("Commandes : list, resources, start|restart|stop <ressource>, kick <id> [raison], ban <id> [raison], unban <compte|ip>, wl [add|del <compte>], annonce <texte>, heure HH:MM, date AAAA-MM-JJ, event [add AAAA-MM-JJ HH:MM titre | del <n>]");
         }
     }
 
@@ -892,7 +1016,6 @@ fn main() {
         eprintln!("impossible d'ouvrir {bind} : {e}");
         std::process::exit(1);
     });
-    socket.set_read_timeout(Some(Duration::from_millis(20))).expect("read timeout");
     let dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -905,6 +1028,7 @@ fn main() {
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or_else(|| unix_now().div_euclid(86400) * 86400 + 12 * 3600);
+    let dir_copy = dir.clone();
     println!("{name} sur {bind} ({MAX_PLAYERS} joueurs max). Ctrl+C pour arreter.");
     let saved = load(&dir.join("personnages.txt"));
     let tokens = lines(&dir.join("comptes.txt"))
@@ -926,7 +1050,10 @@ fn main() {
         game_rate: 60_000.0 / minute_ms,
         utc_offset,
         country,
+        lua: resources::Host::new(&dir_copy),
     };
+    server.lua.start_all();
+    server.apply_lua();
     server.backup();
     let (commands, typed) = mpsc::channel();
     std::thread::spawn(move || {
@@ -938,22 +1065,35 @@ fn main() {
     });
     let mut last_state = Instant::now();
     let (mut last_clock, mut clock_ticks, mut last_backup) = (Instant::now(), 0u32, Instant::now());
-    let mut buf = [0u8; 2048];
+    let (packets, received) = mpsc::channel::<(Vec<u8>, SocketAddr)>();
+    let reader = server.socket.try_clone().expect("socket clone");
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        loop {
+            if let Ok((n, from)) = reader.recv_from(&mut buf)
+                && packets.send((buf[..n].to_vec(), from)).is_err()
+            {
+                break;
+            }
+        }
+    });
     loop {
         while let Ok(line) = typed.try_recv() {
             server.command(&line);
         }
-        match server.socket.recv_from(&mut buf) {
-            Ok((n, from)) if n > 2 && buf[0] == 0xFF && buf[1] == b'V' => server.voice(from, &buf[2..n]),
-            Ok((n, from)) => {
-                if let Ok(text) = std::str::from_utf8(&buf[..n]) {
-                    server.handle(from, text.trim_end());
-                }
+        if let Ok((data, from)) = received.recv_timeout(Duration::from_millis(20)) {
+            if data.len() > 2 && data[0] == 0xFF && data[1] == b'V' {
+                server.voice(from, &data[2..]);
+            } else if let Ok(text) = std::str::from_utf8(&data) {
+                server.handle(from, text.trim_end());
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(_) => {}
         }
         server.drop_silent();
+        if server.lua.pending() {
+            server.sync_lua();
+            server.lua.tick();
+            server.apply_lua();
+        }
         if last_state.elapsed() >= STATE_EVERY {
             last_state = Instant::now();
             server.state();

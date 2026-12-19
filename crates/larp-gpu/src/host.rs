@@ -19099,6 +19099,7 @@ impl Meter {
                 pgo_maybe_reset_after_compile(draws, dropped, crate::pipeline::making());
             }
         }
+        larp_rp::publish_draws(draws);
         self.update_caption(hwnd, fps, ms, draws);
     }
 

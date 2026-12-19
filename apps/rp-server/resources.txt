@@ -1,0 +1,6 @@
+ensure economie
+ensure metiers
+ensure inventaire
+ensure vehicules
+ensure admin
+ensure accueil

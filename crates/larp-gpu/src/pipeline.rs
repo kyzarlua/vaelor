@@ -65,6 +65,7 @@ pub(crate) struct Shader {
     pub(crate) cull: bool,
     /// Draws the title's shadows, by its program's name (`crate::cullfirst::shadow_container`).
     pub(crate) shadow: bool,
+    pub(crate) hidden: bool,
     container: catalog::ContainerBytes,
     translated: OnceLock<Option<Translated>>,
     /// Pure translation without `shader_replace`, made only if D3D12 refuses a
@@ -127,6 +128,7 @@ fn shader_hashed(
                 hash: full.to_hex()[..16].to_owned(),
                 cull: crate::cullfirst::of_container(stage, bytes),
                 shadow: crate::cullfirst::shadow_container(bytes),
+                hidden: crate::cullfirst::hidden_container(stage, bytes),
                 container: container(),
                 translated: OnceLock::new(),
                 unreplaced: OnceLock::new(),
@@ -871,6 +873,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         hash: format!("{}-quad-mask", first.hash),
         cull: first.cull,
         shadow: first.shadow,
+        hidden: first.hidden,
         container: catalog::ContainerBytes::default(),
         translated,
         unreplaced: OnceLock::new(),
@@ -1191,7 +1194,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() {
+    if hashes.is_empty() && !shaders.iter().any(|shader| shader.hidden) {
         return None;
     }
     // (`LARP_CULL_FIRST`) The culling chain is never skipped: draws would read another frame's counts.
@@ -1200,7 +1203,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     }
     shaders
         .iter()
-        .find(|shader| hashes.contains(&shader.hash))
+        .find(|shader| shader.hidden || hashes.contains(&shader.hash))
         .map(|shader| shader.hash.as_str())
 }
 
@@ -1741,6 +1744,7 @@ pub(crate) fn test_indirect_split_compute_pipeline(
         hash: hash.to_owned(),
         cull: false,
         shadow: false,
+        hidden: false,
         container: catalog::ContainerBytes::default(),
         translated: translated_lock,
         unreplaced: OnceLock::new(),

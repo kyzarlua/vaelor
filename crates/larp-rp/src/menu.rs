@@ -334,8 +334,9 @@ pub(super) fn select(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
     } else {
         p.text(&sub, ix, mid + 1.9 * vh, sub_tok, SOFT, false);
     }
-    let mut sx = ix + info_w + 1.8 * vh;
+    let mut sx = ix + info_w;
     if !stats.is_empty() {
+        sx += 1.8 * vh;
         p.rect(Rect::new(sx, fiche.y + 1.2 * vh, 0.1 * vh, fh - 2.4 * vh), WHITE.with_alpha(36), 0.0);
         sx += 0.1 * vh + 1.8 * vh;
         for ((label, value), sw) in stats.iter().zip(&stat_w) {

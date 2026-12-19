@@ -29,6 +29,7 @@ impl Toast {
 }
 
 pub(super) fn toast(s: &mut State, title: &str, kind: &'static str, msg: &str, color: Rgba, life: f32) {
+    super::console::note(kind, &format!("{title}  {msg}"), color == DANGER);
     s.toasts.retain(|t| t.age() < t.life);
     if let Some(t) = s.toasts.iter_mut().find(|t| t.title == title && t.kind == kind && t.msg == msg) {
         t.count += 1;
@@ -141,8 +142,11 @@ pub(super) fn connecting(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
 
     let fade_in = ((t - 1.2) / 0.8).clamp(0.0, 1.0);
     p.set_opacity(fade_in);
-    let target = if s.full || s.denied.is_some() { 0.35 } else { 0.92 * (1.0 - (-t / 7.0).exp()) };
-    let step = if let Some(reason) = &s.denied {
+    let loading = s.screen == Screen::Playing;
+    let target = if s.full || s.denied.is_some() { 0.35 } else if loading { 0.95 } else { 0.92 * (1.0 - (-t / 7.0).exp()) };
+    let step = if loading {
+        "Chargement de la ville".to_string()
+    } else if let Some(reason) = &s.denied {
         format!("Connexion refusée : {reason}")
     } else if s.full {
         "Serveur complet : en attente d'une place".to_string()
@@ -206,7 +210,7 @@ pub(super) fn connecting(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
         let lw = p.measure(line, tip_tok, false);
         p.text(line, tip.right() - 1.6 * vh - lw, tip.y + 4.2 * vh + n as f32 * 1.9 * vh, tip_tok, WHITE.with_alpha(204), false);
     }
-    p.set_opacity(fade_in);
+    p.set_opacity(if loading { 0.0 } else { fade_in });
     let hint = "ÉCHAP  MASQUER";
     let hint_tok = token(1.0 * vh, true);
     let hw = hint.chars().count() as f32 * 0.2 * vh + p.measure(hint, hint_tok, false);
@@ -241,7 +245,7 @@ pub(super) fn hud(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
     let job_tok = token(0.9 * vh, true);
     let me = s.chars[s.chosen].as_ref();
     let name = me.map_or_else(|| config().map_or(String::new(), |c| c.name.clone()), |c| format!("{} {}", c.first, c.last));
-    let job = me.map(|c| c.job.clone()).filter(|j| !j.is_empty()).unwrap_or_else(|| "Citoyen".to_string()).to_uppercase();
+    let job = s.job.clone().or_else(|| me.map(|c| c.job.clone())).filter(|j| !j.is_empty()).unwrap_or_else(|| "Citoyen".to_string()).to_uppercase();
     let info_w = p.measure(&name, name_tok, false).max(job.chars().count() as f32 * 0.08 * vh + p.measure(&job, job_tok, false));
     let cap_w = pad_x * 2.0 + gauge * 3.0 + gap * 4.0 + 0.1 * vh + info_w;
     let cap_h = gauge + pad_y * 2.0 + 1.2 * vh;
@@ -272,6 +276,30 @@ pub(super) fn hud(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
     let ix = gx + 0.1 * vh + gap;
     p.text(&name, ix, cap.y + cap_h * 0.5 - 0.1 * vh, name_tok, WHITE, false);
     spaced(p, &job, ix, cap.y + cap_h * 0.5 + 1.5 * vh, job_tok, ACCENT_LIGHT, 0.08 * vh);
+
+    if let Some((cash, bank)) = s.money {
+        let amount_tok = token(1.9 * vh, true);
+        let tag_tok = token(0.8 * vh, true);
+        let mut y = edge + amount_tok.size;
+        for (tag, value, color) in [("LIQUIDE", cash, VERT), ("BANQUE", bank, ACCENT_LIGHT)] {
+            let digits = value.unsigned_abs().to_string();
+            let mut grouped = String::new();
+            for (i, c) in digits.chars().enumerate() {
+                if i > 0 && (digits.len() - i) % 3 == 0 {
+                    grouped.push(' ');
+                }
+                grouped.push(c);
+            }
+            let text = format!("{}{grouped} $", if value < 0 { "-" } else { "" });
+            let tw = p.measure(&text, amount_tok, true);
+            let x = w - edge - tw;
+            p.text(&text, x + 0.1 * vh, y + 0.1 * vh, amount_tok, SHADOW, true);
+            p.text(&text, x, y, amount_tok, color, true);
+            let lw = p.measure(tag, tag_tok, false) + tag.chars().count() as f32 * 0.08 * vh;
+            spaced(p, tag, x - 1.0 * vh - lw, y - 0.2 * vh, tag_tok, WHITE.with_alpha(150), 0.08 * vh);
+            y += amount_tok.size * 1.3;
+        }
+    }
 
     if let Some((weekday, hour, minute)) = clock::now() {
         let days = ["DIM.", "LUN.", "MAR.", "MER.", "JEU.", "VEN.", "SAM."];

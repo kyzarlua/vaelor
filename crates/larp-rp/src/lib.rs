@@ -11,6 +11,7 @@ use larp_ui::theme::{Rgba, TypeToken};
 use larp_ui::views::Painter;
 
 mod clock;
+mod console;
 mod menu;
 mod screens;
 mod voice;
@@ -148,6 +149,8 @@ struct State {
     form: Form,
     error: Option<String>,
     confirm_delete: bool,
+    money: Option<(i64, i64)>,
+    job: Option<String>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -169,6 +172,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     form: Form::new(),
     error: None,
     confirm_delete: false,
+    money: None,
+    job: None,
 });
 static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
 static MENU_OPEN: AtomicBool = AtomicBool::new(true);
@@ -257,7 +262,7 @@ pub fn chat_open() -> bool {
 }
 
 pub fn takes_input() -> bool {
-    chat_open() || menu_open()
+    chat_open() || menu_open() || console::open()
 }
 
 fn menu_open() -> bool {
@@ -280,6 +285,7 @@ fn push_line(s: &mut State, line: ChatLine) {
     if s.lines.len() >= CHAT_KEEP {
         s.lines.pop_front();
     }
+    console::note("CHAT", &format!("{}{}", line.name.as_deref().map_or(String::new(), |n| format!("{n}: ")), line.text), false);
     s.lines.push_back(line);
 }
 
@@ -294,6 +300,56 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn unit(v: [f32; 3]) -> [f32; 3] {
     let len = dot(v, v).sqrt().max(1e-6);
     [v[0] / len, v[1] / len, v[2] / len]
+}
+
+static WORLD_DRAWS: AtomicU32 = AtomicU32::new(0);
+
+pub fn publish_draws(draws: f64) {
+    WORLD_DRAWS.store(draws as u32, Ordering::Relaxed);
+}
+
+struct Arrival {
+    ready: Option<Instant>,
+    still: Option<Instant>,
+    pos: [f32; 3],
+    pressed: Option<Instant>,
+    presses: u8,
+    done: bool,
+}
+
+static ARRIVAL: Mutex<Arrival> = Mutex::new(Arrival { ready: None, still: None, pos: [0.0; 3], pressed: None, presses: 0, done: false });
+
+fn arrived(pos: Option<[f32; 3]>) -> bool {
+    let mut a = ARRIVAL.lock().unwrap_or_else(|e| e.into_inner());
+    if a.done {
+        return true;
+    }
+    let now = Instant::now();
+    if WORLD_DRAWS.load(Ordering::Relaxed) < 200 {
+        a.ready = None;
+        a.pressed = None;
+        a.presses = 0;
+        return false;
+    }
+    let ready = *a.ready.get_or_insert(now);
+    let pos = pos.unwrap_or(a.pos);
+    if a.still.is_none() || pos.iter().zip(a.pos).any(|(p, q)| (p - q).abs() > 0.02) {
+        a.still = Some(now);
+    }
+    a.pos = pos;
+    if (a.presses >= 2 && a.pressed.is_some_and(|t| now - t > Duration::from_secs(3))) || now - ready > Duration::from_secs(60) {
+        a.done = true;
+        return true;
+    }
+    if a.presses < 2
+        && a.pressed.is_none_or(|t| now - t > Duration::from_secs(3))
+        && now - ready > Duration::from_secs(2)
+        && a.still.is_some_and(|t| now - t > Duration::from_secs(2))
+    {
+        a.pressed = Some(now);
+        a.presses += 1;
+    }
+    false
 }
 
 pub fn publish_camera(matrix: [[f32; 4]; 4], near: f32, fov_degrees: f32, aspect: f32) {
@@ -323,12 +379,25 @@ fn run(config: &'static Config) {
             return;
         }
     };
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(20)));
     voice::start(&socket, config.voice_key);
+    let Ok(reader) = socket.try_clone() else { return };
+    let (packets, received) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.recv(&mut buf) {
+                Ok(n) => {
+                    if packets.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    });
     let mut last_hello: Option<Instant> = None;
     let mut last_pos = Instant::now();
     let mut last_ping: Option<Instant> = None;
-    let mut buf = [0u8; 4096];
     loop {
         let now = Instant::now();
         let (welcomed, pos, outbox) = {
@@ -360,15 +429,12 @@ fn run(config: &'static Config) {
         for message in outbox {
             let _ = socket.send(message.as_bytes());
         }
-        match socket.recv(&mut buf) {
-            Ok(n) if n > 2 && buf[0] == 0xFF && buf[1] == b'V' => voice::receive(&buf[2..n]),
-            Ok(n) => {
-                if let Ok(text) = std::str::from_utf8(&buf[..n]) {
-                    receive(text.trim_end());
-                }
+        if let Ok(data) = received.recv_timeout(Duration::from_millis(20)) {
+            if data.len() > 2 && data[0] == 0xFF && data[1] == b'V' {
+                voice::receive(&data[2..]);
+            } else if let Ok(text) = std::str::from_utf8(&data) {
+                receive(text.trim_end());
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
 }
@@ -418,6 +484,8 @@ fn receive(text: &str) {
             if s.me.take().is_some() {
                 s.remotes.clear();
                 s.chars = [None, None, None];
+                s.money = None;
+                s.job = None;
                 set_screen(&mut s, Screen::Connecting);
                 close_chat(&mut s);
                 system_line(&mut s, "Tu as été expulsé du serveur".to_string());
@@ -483,12 +551,28 @@ fn receive(text: &str) {
                     _ => None,
                 };
                 if let Some((title, color, life)) = notice {
+                    let label = label.strip_prefix("[MP] ").or_else(|| label.strip_prefix("[Pub] ")).unwrap_or(label);
+                    let label = label.strip_prefix('[').and_then(|l| l.strip_suffix(']')).unwrap_or(label);
                     let from = if label.is_empty() { server_title(&s) } else { label.to_string() };
                     screens::toast(&mut s, &from, title, text, color, life);
                     return;
                 }
                 let name = (!label.is_empty()).then(|| label.to_string());
                 push_line(&mut s, ChatLine { name, text: text.to_string(), at: now, color, tinted });
+            }
+        }
+        "EVENT" => {
+            let (name, payload) = rest.split_once('\t').unwrap_or((rest, "[]"));
+            let fields: Vec<String> = payload
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(',')
+                .map(|f| f.trim().trim_matches('"').to_string())
+                .collect();
+            match (name, fields.as_slice()) {
+                ("rp:argent", [cash, bank]) => s.money = cash.parse().ok().zip(bank.parse().ok()),
+                ("rp:metier", [label, grade]) => s.job = Some(format!("{label} - {grade}")),
+                _ => {}
             }
         }
         "JOIN" => screens::toast(&mut s, rest, "ARRIVÉE", "a rejoint la ville", VERT, 5.0),
@@ -523,7 +607,7 @@ pub fn pressing_enter() -> bool {
     FIRST_PLAY.get().is_some_and(|t| {
         let ms = t.elapsed().as_millis();
         ms < 4000 && ms % 1000 < 150
-    })
+    }) || ARRIVAL.lock().unwrap_or_else(|e| e.into_inner()).pressed.is_some_and(|t| t.elapsed() < Duration::from_millis(200))
 }
 
 fn hides_menu(vk: usize) -> bool {
@@ -541,6 +625,16 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
         return false;
     }
     let keyboard = (WM_KEYDOWN..=WM_DEADCHAR).contains(&message);
+    if message == WM_KEYDOWN && wparam == console::VK_F8 {
+        console::toggle();
+        return true;
+    }
+    if console::open() {
+        if message == WM_KEYDOWN {
+            console::key_down(wparam);
+        }
+        return keyboard;
+    }
     if MENU_OPEN.load(Ordering::Relaxed) && !MENU_SHOWN.load(Ordering::Relaxed) && message == WM_KEYDOWN && wparam == VK_F2 {
         MENU_SHOWN.store(true, Ordering::Relaxed);
         return true;
@@ -672,6 +766,14 @@ fn fit(p: &mut Painter, s: &str, tok: TypeToken, max_w: f32) -> String {
 }
 
 pub fn paint(p: &mut Painter) {
+    paint_screens(p);
+    if console::open() {
+        let (w, h) = (p.full_w(), p.full_h());
+        console::paint(p, w, h, h / 100.0);
+    }
+}
+
+fn paint_screens(p: &mut Painter) {
     p.set_screen_origin();
     if let Some(bit) = [SLOT_TOP, SLOT_CORNER, SLOT_MIDDLE].into_iter().find(|b| p.slot_mask() & b == 0) {
         p.begin_slot(bit);
@@ -683,6 +785,7 @@ pub fn paint(p: &mut Painter) {
         Screen::Select if menu_open() => return menu::select(p, &s, w, h, vh),
         Screen::Create if menu_open() => return menu::create(p, &s, w, h, vh),
         Screen::Connecting if menu_open() => return screens::connecting(p, &s, w, h, vh),
+        Screen::Playing if !arrived(s.view.map(|v| v.pos)) => return screens::connecting(p, &s, w, h, vh),
         _ => {}
     }
     if let Some(view) = s.view {
