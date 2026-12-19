@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -176,6 +176,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     job: None,
 });
 static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
+static HELD_AFTER_CHAT: AtomicUsize = AtomicUsize::new(0);
 static MENU_OPEN: AtomicBool = AtomicBool::new(true);
 static MENU_SHOWN: AtomicBool = AtomicBool::new(true);
 static FIRST_PLAY: OnceLock<Instant> = OnceLock::new();
@@ -262,7 +263,19 @@ pub fn chat_open() -> bool {
 }
 
 pub fn takes_input() -> bool {
-    chat_open() || menu_open() || console::open()
+    chat_open() || menu_open() || console::open() || held_after_chat()
+}
+
+fn held_after_chat() -> bool {
+    let vk = HELD_AFTER_CHAT.load(Ordering::Relaxed);
+    if vk == 0 {
+        return false;
+    }
+    let held = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk as i32) } < 0;
+    if !held {
+        HELD_AFTER_CHAT.store(0, Ordering::Relaxed);
+    }
+    held
 }
 
 fn menu_open() -> bool {
@@ -685,9 +698,13 @@ fn key_down(vk: usize, lparam: isize) {
                     system_line(&mut s, "Pas connecté au serveur".to_string());
                 }
             }
+            HELD_AFTER_CHAT.store(VK_RETURN, Ordering::Relaxed);
             close_chat(&mut s);
         }
-        VK_ESCAPE => close_chat(&mut s),
+        VK_ESCAPE => {
+            HELD_AFTER_CHAT.store(VK_ESCAPE, Ordering::Relaxed);
+            close_chat(&mut s);
+        }
         VK_BACK => {
             s.input.pop();
         }
