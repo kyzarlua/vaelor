@@ -244,7 +244,12 @@ impl Server {
         let (verb, rest) = text.split_once(' ').unwrap_or((text, ""));
         match verb {
             "HELLO" => self.hello(from, rest),
-            "PING" => self.pong(from),
+            "PING" => {
+                if let Some(player) = self.players.get_mut(&from) {
+                    player.seen = Instant::now();
+                }
+                self.pong(from);
+            }
             "NEWS" => self.news(from),
             "RULES" => self.text_file(from, "RULES", "regles.txt"),
             "POS" => {

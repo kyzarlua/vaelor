@@ -12,6 +12,7 @@ use larp_ui::views::Painter;
 
 mod clock;
 mod menu;
+mod screens;
 mod voice;
 
 pub use clock::bind as bind_clock;
@@ -29,7 +30,14 @@ const SLOTS: usize = 3;
 const PART_MAX: usize = 20;
 
 const WHITE: Rgba = Rgba::hex(0xFFFFFF);
-const ACCENT: Rgba = Rgba::hex(0xF55A68);
+const ACCENT: Rgba = Rgba::hex(0x007DE0);
+const ACCENT_DEEP: Rgba = Rgba::hex(0x0058B0);
+const ACCENT_LIGHT: Rgba = Rgba::hex(0x5CB4FF);
+const VERT: Rgba = Rgba::hex(0x3DDC84);
+const AMBRE: Rgba = Rgba::hex(0xFFB02E);
+const CYAN: Rgba = Rgba::hex(0x22C3E6);
+const VIOLET: Rgba = Rgba::hex(0x9B5CFF);
+const DANGER_LIGHT: Rgba = Rgba::hex(0xFF8A93);
 const DANGER: Rgba = Rgba::hex(0xE5484D);
 const GLASS: Rgba = Rgba::hex(0x080A10).with_alpha(184);
 const GLASS_CHAT: Rgba = Rgba::hex(0x08080C).with_alpha(140);
@@ -60,6 +68,7 @@ const VK_F2: usize = 0x71;
 struct Config {
     server: String,
     name: String,
+    title: String,
     id: String,
     voice_key: char,
 }
@@ -129,6 +138,8 @@ struct State {
     last_heard: Option<Instant>,
     remotes: Vec<Remote>,
     lines: VecDeque<ChatLine>,
+    toasts: VecDeque<screens::Toast>,
+    server_name: Option<String>,
     outbox: Vec<String>,
     input: String,
     screen: Screen,
@@ -148,6 +159,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     last_heard: None,
     remotes: Vec::new(),
     lines: VecDeque::new(),
+    toasts: VecDeque::new(),
+    server_name: None,
     outbox: Vec::new(),
     input: String::new(),
     screen: Screen::Connecting,
@@ -158,8 +171,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     confirm_delete: false,
 });
 static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
-static MENU_OPEN: AtomicBool = AtomicBool::new(false);
-static MENU_SHOWN: AtomicBool = AtomicBool::new(false);
+static MENU_OPEN: AtomicBool = AtomicBool::new(true);
+static MENU_SHOWN: AtomicBool = AtomicBool::new(true);
+static FIRST_PLAY: OnceLock<Instant> = OnceLock::new();
 
 fn lock() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -189,12 +203,13 @@ fn config() -> Option<&'static Config> {
 fn load_config() -> Option<Config> {
     let file = std::env::current_exe().ok()?.with_file_name("rp.ini");
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let (mut server, mut name, mut voice_key) = (None, None, 'N');
+    let (mut server, mut name, mut title, mut voice_key) = (None, None, None, 'N');
     for line in text.lines() {
         if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
                 "server" => server = Some(value.trim().to_string()),
                 "name" => name = Some(value.trim().to_string()),
+                "nom" => title = Some(value.trim().to_string()).filter(|t| !t.is_empty()),
                 "voice_key" => voice_key = value.trim().chars().next().filter(char::is_ascii_alphanumeric).unwrap_or('N'),
                 _ => {}
             }
@@ -207,7 +222,11 @@ fn load_config() -> Option<Config> {
         name = Some(v);
     }
     let server = server.filter(|s| !s.is_empty())?;
-    Some(Config { server, name: clean_name(name.as_deref().unwrap_or("")), id: identity(), voice_key })
+    Some(Config { server, name: clean_name(name.as_deref().unwrap_or("")), title: title.unwrap_or_else(|| "Kyzar RP".to_string()), id: identity(), voice_key })
+}
+
+fn server_title(s: &State) -> String {
+    s.server_name.clone().or_else(|| config().map(|c| c.title.clone())).unwrap_or_else(|| "Kyzar RP".to_string())
 }
 
 fn identity() -> String {
@@ -249,11 +268,12 @@ fn set_screen(s: &mut State, screen: Screen) {
     s.screen = screen;
     s.error = None;
     s.confirm_delete = false;
-    MENU_OPEN.store(matches!(screen, Screen::Select | Screen::Create), Ordering::Relaxed);
+    MENU_OPEN.store(matches!(screen, Screen::Connecting | Screen::Select | Screen::Create), Ordering::Relaxed);
 }
 
 fn system_line(s: &mut State, text: String) {
-    push_line(s, ChatLine { name: None, text, at: Instant::now(), color: MUTED, tinted: false });
+    let title = server_title(s);
+    screens::toast(s, &title, "SERVEUR", &text, ACCENT, 6.0);
 }
 
 fn push_line(s: &mut State, line: ChatLine) {
@@ -307,6 +327,7 @@ fn run(config: &'static Config) {
     voice::start(&socket, config.voice_key);
     let mut last_hello: Option<Instant> = None;
     let mut last_pos = Instant::now();
+    let mut last_ping: Option<Instant> = None;
     let mut buf = [0u8; 4096];
     loop {
         let now = Instant::now();
@@ -324,12 +345,16 @@ fn run(config: &'static Config) {
         };
         if !welcomed && last_hello.is_none_or(|t| now - t >= HELLO_EVERY) {
             let _ = socket.send(format!("HELLO {}\t{}", config.name, config.id).as_bytes());
+            let _ = socket.send(b"PING");
             last_hello = Some(now);
         }
         if welcomed && now - last_pos >= SEND_EVERY {
             last_pos = now;
             if let Some([x, y, z]) = pos {
                 let _ = socket.send(format!("POS {x:.2} {y:.2} {z:.2}").as_bytes());
+            } else if last_ping.is_none_or(|t| now - t >= Duration::from_secs(1)) {
+                let _ = socket.send(b"PING");
+                last_ping = Some(now);
             }
         }
         for message in outbox {
@@ -383,8 +408,10 @@ fn receive(text: &str) {
             }
         }
         "ERR" => s.error = Some(rest.to_string()),
+        "PONG" => s.server_name = rest.lines().next().and_then(|l| l.splitn(3, ' ').nth(2)).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string),
         "PLAYING" => {
             set_screen(&mut s, Screen::Playing);
+            FIRST_PLAY.get_or_init(Instant::now);
             system_line(&mut s, format!("Tu incarnes {rest}"));
         }
         "KICKED" => {
@@ -446,12 +473,26 @@ fn receive(text: &str) {
                     "staff" => play_sound("SystemExclamation"),
                     _ => {}
                 }
+                let notice = match kind {
+                    "mp" => Some(("MESSAGE PRIVÉ", ACCENT_LIGHT, 8.0)),
+                    "pub" => Some(("PUBLICITÉ", AMBRE, 8.0)),
+                    "twt" => Some(("TWEET", CYAN, 8.0)),
+                    "event" => Some(("ÉVÉNEMENT", VIOLET, 10.0)),
+                    "staff" => Some(("STAFF", DANGER, 10.0)),
+                    "radio" => Some(("RADIO", VERT, 6.0)),
+                    _ => None,
+                };
+                if let Some((title, color, life)) = notice {
+                    let from = if label.is_empty() { server_title(&s) } else { label.to_string() };
+                    screens::toast(&mut s, &from, title, text, color, life);
+                    return;
+                }
                 let name = (!label.is_empty()).then(|| label.to_string());
                 push_line(&mut s, ChatLine { name, text: text.to_string(), at: now, color, tinted });
             }
         }
-        "JOIN" => system_line(&mut s, format!("{rest} a rejoint la ville")),
-        "LEAVE" => system_line(&mut s, format!("{rest} a quitté la ville")),
+        "JOIN" => screens::toast(&mut s, rest, "ARRIVÉE", "a rejoint la ville", VERT, 5.0),
+        "LEAVE" => screens::toast(&mut s, rest, "DÉPART", "a quitté la ville", MUTED, 5.0),
         _ => {}
     }
 }
@@ -470,10 +511,23 @@ pub fn pad_buttons(buttons: u32) {
         }
         if !MENU_SHOWN.load(Ordering::Relaxed) {
             MENU_SHOWN.store(vk == VK_F2, Ordering::Relaxed);
+        } else if hides_menu(vk) {
+            MENU_SHOWN.store(false, Ordering::Relaxed);
         } else {
             menu::key_down(vk, 0);
         }
     }
+}
+
+pub fn pressing_enter() -> bool {
+    FIRST_PLAY.get().is_some_and(|t| {
+        let ms = t.elapsed().as_millis();
+        ms < 4000 && ms % 1000 < 150
+    })
+}
+
+fn hides_menu(vk: usize) -> bool {
+    vk == VK_F2 || vk == VK_ESCAPE && matches!(lock().screen, Screen::Select | Screen::Connecting)
 }
 
 fn play_sound(alias: &str) {
@@ -492,7 +546,9 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
         return true;
     }
     if menu_open() {
-        if message == WM_KEYDOWN {
+        if message == WM_KEYDOWN && hides_menu(wparam) {
+            MENU_SHOWN.store(false, Ordering::Relaxed);
+        } else if message == WM_KEYDOWN {
             menu::key_down(wparam, lparam);
         }
         return keyboard;
@@ -591,8 +647,8 @@ fn framed(p: &mut Painter, r: Rect, radius: f32, edge: f32, fill: Rgba) {
 }
 
 fn bordered(p: &mut Painter, r: Rect, radius: f32, edge: f32, edge_color: Rgba, fill: Rgba) {
-    p.rect(r, edge_color, radius);
-    p.rect(Rect::new(r.x + edge, r.y + edge, r.w - 2.0 * edge, r.h - 2.0 * edge), fill, (radius - edge).max(0.0));
+    p.rect(r, fill, radius);
+    p.border(r, edge_color, edge, radius, None);
 }
 
 fn spaced(p: &mut Painter, s: &str, x: f32, baseline: f32, tok: TypeToken, color: Rgba, gap: f32) -> f32 {
@@ -626,13 +682,19 @@ pub fn paint(p: &mut Painter) {
     match s.screen {
         Screen::Select if menu_open() => return menu::select(p, &s, w, h, vh),
         Screen::Create if menu_open() => return menu::create(p, &s, w, h, vh),
+        Screen::Connecting if menu_open() => return screens::connecting(p, &s, w, h, vh),
         _ => {}
     }
     if let Some(view) = s.view {
         tags(p, &s.remotes, &view, w, h, vh);
     }
-    status(p, &s, w, vh);
+    if s.screen == Screen::Playing {
+        screens::hud(p, &s, w, h, vh);
+    } else {
+        status(p, &s, w, vh);
+    }
     chat(p, &s, vh);
+    screens::toasts(p, &s, vh, h);
     p.set_opacity(1.0);
 }
 
@@ -678,7 +740,8 @@ fn status(p: &mut Painter, s: &State, w: f32, vh: f32) {
     } else {
         ("…".to_string(), MUTED)
     };
-    let (label, label_color) = if voice::talking() { ("MICRO", RADIO) } else { ("KYZAR RP", ACCENT) };
+    let title = server_title(s).to_uppercase();
+    let (label, label_color) = if voice::talking() { ("MICRO", RADIO) } else { (title.as_str(), ACCENT) };
     let gap = 0.22 * vh;
     let label_w = label.chars().count() as f32 * gap + p.measure(label, label_tok, false);
     let value_w = p.measure(&value, value_tok, true);

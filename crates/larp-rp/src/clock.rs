@@ -23,7 +23,16 @@ pub fn bind(clock: usize, paused: usize) {
     CLOCK.store(clock, Ordering::Release);
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn now() -> Option<(i32, i32, i32)> {
+    let clock = CLOCK.load(Ordering::Acquire);
+    if clock == 0 {
+        return None;
+    }
+    let cur = unsafe { (clock as *const DateTime).read_unaligned() };
+    ((0..24).contains(&cur.hour) && (0..60).contains(&cur.minute) && (1970..3000).contains(&cur.year)).then_some((cur.weekday, cur.hour, cur.minute))
+}
+
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -31,7 +40,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-fn civil(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

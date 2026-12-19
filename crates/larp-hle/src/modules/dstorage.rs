@@ -1475,6 +1475,30 @@ fn fail_with_read(request: &Request, hr: HRESULT, why: &str, read: Option<usize>
     hr
 }
 
+fn free_roam_allows(offset: u64) -> bool {
+    static ALLOWED: OnceLock<Option<std::collections::HashSet<u64>>> = OnceLock::new();
+    static RECORDED: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
+    let Ok(exe) = std::env::current_exe() else {
+        return true;
+    };
+    let record = exe.with_file_name("mode-libre.rec");
+    if record.exists() {
+        let mut recorded = RECORDED.lock().unwrap_or_else(|e| e.into_inner());
+        if recorded.get_or_insert_with(Default::default).insert(offset) {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&record) {
+                let _ = file.write_all(format!("{offset:#x}\n").as_bytes());
+            }
+        }
+    }
+    let allowed = ALLOWED.get_or_init(|| {
+        exe.with_file_name("rp.ini").exists().then_some(())?;
+        let text = std::fs::read_to_string(exe.with_file_name("mode-libre.txt")).ok()?;
+        Some(text.lines().filter_map(|l| u64::from_str_radix(l.trim().trim_start_matches("0x"), 16).ok()).collect())
+    });
+    allowed.as_ref().is_none_or(|set| set.contains(&offset))
+}
+
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 #[inline(never)]
@@ -1490,11 +1514,13 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
             .filter_map(|s| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
             .collect()
     });
-    if !blocked.is_empty()
-        && blocked.contains(&request.offset)
-        && file_id(request).and_then(store::FileId::basename).is_some_and(|b| b.ends_with("_script.rpf"))
-    {
-        return Err(fail(E_INVALIDARG, "script blocked"));
+    if file_id(request).and_then(store::FileId::basename).is_some_and(|b| b.ends_with("_script.rpf")) {
+        if blocked.contains(&request.offset) {
+            return Err(fail(E_INVALIDARG, "script blocked"));
+        }
+        if !free_roam_allows(request.offset) {
+            return Err(fail(E_INVALIDARG, "script blocked: mode libre"));
+        }
     }
     if options & PAGE_DESTINATION != 0 {
         static SAID: std::sync::Once = std::sync::Once::new();

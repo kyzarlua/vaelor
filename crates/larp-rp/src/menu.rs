@@ -134,6 +134,21 @@ fn born(c: &Character) -> String {
     if c.job.is_empty() { format!("{word} le {d}/{m}/{y}") } else { format!("{word} le {d}/{m}/{y} · {}", c.job) }
 }
 
+fn birth_date(c: &Character) -> String {
+    let mut parts = c.birth.split('-');
+    let (y, m, d) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    format!("{d}/{m}/{y}")
+}
+
+fn age(c: &Character) -> String {
+    let mut parts = c.birth.split('-').map(|v| v.parse::<i64>().unwrap_or(0));
+    let (by, bm, bd) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let (y, m, d) = clock::civil(secs.div_euclid(86400));
+    let years = y - by - i64::from((m, d) < (bm, bd));
+    format!("{years} ans")
+}
+
 fn initials(c: &Character) -> String {
     c.first.chars().take(1).chain(c.last.chars().take(1)).flat_map(char::to_uppercase).collect()
 }
@@ -171,7 +186,13 @@ fn button(p: &mut Painter, label: &str, x: f32, mid: f32, vh: f32, edge: Rgba, f
     let tok = token(1.35 * vh, true);
     let w = p.measure(label, tok, false) + 4.0 * vh;
     let h = 4.2 * vh;
-    bordered(p, Rect::new(x, mid - h * 0.5, w, h), 1.0 * vh, 0.1 * vh, edge, fill);
+    let r = Rect::new(x, mid - h * 0.5, w, h);
+    bordered(p, r, 1.0 * vh, 0.1 * vh, edge, fill);
+    if fill == ACCENT {
+        p.rect(Rect::new(r.x, r.y + 0.4 * vh, w, h), ACCENT.with_alpha(60), 1.2 * vh);
+        bordered(p, r, 1.0 * vh, 0.1 * vh, edge, fill);
+        screens::accent_fill(p, r.inset(0.1 * vh, 0.1 * vh), 0.9 * vh);
+    }
     p.text(label, x + 2.0 * vh, mid_base(tok, mid), tok, color, false);
     w
 }
@@ -210,15 +231,20 @@ fn hints(p: &mut Painter, keys: &[(&str, &str)], x: f32, mid: f32, vh: f32, righ
 }
 
 pub(super) fn select(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
-    p.rect(Rect::new(0.0, 0.0, w, h), BLACK.with_alpha(90), 0.0);
+    screens::backdrop(p, w, h);
     shade(p, 0.0, w, 20.0 * vh, 140, 0);
     shade(p, h - 38.0 * vh, w, 38.0 * vh, 0, 205);
 
-    let x = 5.0 * vh;
-    p.text("Choisis ton personnage", x, 9.4 * vh, token(2.6 * vh, true), WHITE, false);
+    let logo = Rect::new(5.0 * vh, 4.5 * vh, 5.6 * vh, 5.6 * vh);
+    p.rect(Rect::new(logo.x - 0.5 * vh, logo.y - 0.5 * vh, logo.w + 1.0 * vh, logo.h + 1.0 * vh), ACCENT.with_alpha(40), 1.6 * vh);
+    screens::accent_fill(p, logo, 1.2 * vh);
+    let mono: String = server_title(s).chars().take(1).flat_map(char::to_uppercase).collect();
+    let mono_tok = token(2.8 * vh, true);
+    centered(p, &mono, logo.x + logo.w * 0.5, mid_base(mono_tok, logo.y + logo.h * 0.5), mono_tok, WHITE);
+    let x = logo.right() + 1.6 * vh;
+    p.text("Choisis ton personnage", x, 7.6 * vh, token(2.6 * vh, true), WHITE, false);
     let count = s.chars.iter().flatten().count();
-    let plural = if count > 1 { "s" } else { "" };
-    p.text(&format!("{count} / {SLOTS} personnage{plural}"), x, 11.8 * vh, token(1.25 * vh, false), SOFT, false);
+    p.text(&format!("{count} / {SLOTS} emplacements · {}", server_title(s)), x, 9.9 * vh, token(1.25 * vh, false), SOFT, false);
 
     let (cw, ch, gap) = (24.0 * vh, 34.0 * vh, 3.0 * vh);
     let x0 = (w - (cw * SLOTS as f32 + gap * (SLOTS - 1) as f32)) * 0.5;
@@ -268,26 +294,58 @@ pub(super) fn select(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
         p.set_opacity(1.0);
     }
 
-    let (name, sub) = match &s.chars[s.chosen] {
-        Some(c) => (format!("{} {}", c.first, c.last), born(c)),
-        None => ("Emplacement libre".to_string(), "Crée une nouvelle identité".to_string()),
-    };
+    let current = s.chars[s.chosen].as_ref();
+    let filled = current.is_some();
     let name_tok = token(1.9 * vh, true);
     let sub_tok = token(1.25 * vh, false);
-    let info_w = p.measure(&name, name_tok, false).max(p.measure(&sub, sub_tok, false));
-    let filled = s.chars[s.chosen].is_some();
-    let play = if filled { "Jouer  ›" } else { "Créer  ›" };
+    let label_tok = token(0.95 * vh, true);
+    let value_tok = token(1.3 * vh, true);
+    let stats: Vec<(&str, String)> = match current {
+        Some(c) => vec![("ÂGE", age(c)), (if c.sex == 'f' { "NÉE LE" } else { "NÉ LE" }, birth_date(c)), ("SEXE", (if c.sex == 'f' { "Femme" } else { "Homme" }).to_string())],
+        None => Vec::new(),
+    };
+    let (name, sub) = match current {
+        Some(c) => (format!("{} {}", c.first, c.last), if c.job.is_empty() { "Sans emploi".to_string() } else { c.job.clone() }),
+        None => ("Emplacement libre".to_string(), "Crée un nouveau citoyen".to_string()),
+    };
+    let info_w = p.measure(&name, name_tok, false).max(p.measure(&sub, sub_tok, false) + if filled { 1.6 * vh } else { 0.0 });
+    let stat_w: Vec<f32> = stats
+        .iter()
+        .map(|(l, v)| (l.chars().count() as f32 * 0.1 * vh + p.measure(l, label_tok, false)).max(p.measure(v, value_tok, false)))
+        .collect();
+    let stats_w = if stats.is_empty() { 0.0 } else { 1.8 * vh + 0.1 * vh + stat_w.iter().map(|v| v + 1.8 * vh).sum::<f32>() };
+    let play = if filled { "Jouer  ›" } else { "Créer  +" };
     let delete = if s.confirm_delete { "Confirmer ?" } else { "Supprimer" };
     let between = 1.8 * vh;
     let buttons = button_width(p, play, vh) + if filled { button_width(p, delete, vh) + 1.0 * vh } else { 0.0 };
-    let fw = 1.8 * vh + info_w + between + buttons + 1.0 * vh;
+    let fw = 1.8 * vh + info_w + stats_w + between + buttons + 1.0 * vh;
     let fh = 6.2 * vh;
     let fiche = Rect::new((w - fw) * 0.5, h - 7.5 * vh - fh, fw, fh);
-    bordered(p, fiche, 1.2 * vh, 0.1 * vh, LINE, Rgba::hex(0x080A10).with_alpha(120));
+    bordered(p, fiche, 1.2 * vh, 0.1 * vh, WHITE.with_alpha(26), Rgba::hex(0x080A10).with_alpha(120));
     let mid = fiche.y + fh * 0.5;
-    p.text(&name, fiche.x + 1.8 * vh, mid - 0.1 * vh, name_tok, WHITE, false);
-    p.text(&sub, fiche.x + 1.8 * vh, mid + 1.9 * vh, sub_tok, SOFT, false);
-    let mut bx = fiche.x + 1.8 * vh + info_w + between;
+    let ix = fiche.x + 1.8 * vh;
+    p.text(&name, ix, mid - 0.1 * vh, name_tok, WHITE, false);
+    if filled {
+        let job_tok = token(1.0 * vh, true);
+        let jw = p.measure(&sub, job_tok, false) + 1.6 * vh;
+        let jr = Rect::new(ix, mid + 0.6 * vh, jw, 1.8 * vh);
+        bordered(p, jr, 0.9 * vh, 0.1 * vh, ACCENT.with_alpha(140), ACCENT.with_alpha(64));
+        centered(p, &sub, jr.x + jw * 0.5, mid_base(job_tok, jr.y + 0.9 * vh), job_tok, WHITE);
+    } else {
+        p.text(&sub, ix, mid + 1.9 * vh, sub_tok, SOFT, false);
+    }
+    let mut sx = ix + info_w + 1.8 * vh;
+    if !stats.is_empty() {
+        p.rect(Rect::new(sx, fiche.y + 1.2 * vh, 0.1 * vh, fh - 2.4 * vh), WHITE.with_alpha(36), 0.0);
+        sx += 0.1 * vh + 1.8 * vh;
+        for ((label, value), sw) in stats.iter().zip(&stat_w) {
+            spaced(p, label, sx, mid - 0.4 * vh, label_tok, MUTED, 0.1 * vh);
+            p.text(value, sx, mid + 1.6 * vh, value_tok, WHITE, false);
+            sx += sw + 1.8 * vh;
+        }
+        sx -= 1.8 * vh;
+    }
+    let mut bx = sx + between;
     if filled {
         let (edge, fill, color) = if s.confirm_delete {
             (DANGER, DANGER, WHITE)
@@ -309,7 +367,7 @@ pub(super) fn select(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
 }
 
 pub(super) fn create(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
-    p.rect(Rect::new(0.0, 0.0, w, h), BLACK.with_alpha(70), 0.0);
+    screens::backdrop(p, w, h);
     shade(p, h - 25.0 * vh, w, 25.0 * vh, 0, 150);
     let blink = (started().elapsed().as_secs_f32() * 2.0) as u32 % 2 == 0;
     let form = &s.form;
