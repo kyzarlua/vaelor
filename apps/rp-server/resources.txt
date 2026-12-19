@@ -4,3 +4,5 @@ ensure inventaire
 ensure vehicules
 ensure admin
 ensure accueil
+ensure immobilier
+ensure telephone

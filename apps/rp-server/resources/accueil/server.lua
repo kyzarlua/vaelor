@@ -4,6 +4,8 @@ local aide = {
     { "Métier", "/metier /service /urgence /facture /factures /payerfacture /societe /recruter /virer" },
     { "Inventaire", "/inv /utiliser /donner /jeter /acheter /fouiller" },
     { "Véhicules", "/concession /acheterveh /vehicules /cles /cederveh /plaque" },
+    { "Logement", "/immo /acheterpropriete /vendrepropriete /proprietes /clesmaison /coffre" },
+    { "Téléphone", "/numero /sms /annuaire" },
     { "Divers", "/profil /bio /report /event /heure" },
 }
 
@@ -18,6 +20,6 @@ RegisterCommand("aide", function(src)
         Notify(src, line[1], line[2], "info")
     end
     if IsPlayerStaff(src) then
-        Notify(src, "Staff", "/reports /reponse /fermer /sc /warn /warns /joueurs /pos /setjob /donnerargent /retirerargent /donnerobjet /donnerveh /supprveh /atm /boutique /concession add /kick /ban /unban /wl", "staff")
+        Notify(src, "Staff", "/reports /reponse /fermer /sc /warn /warns /joueurs /pos /setjob /donnerargent /retirerargent /donnerobjet /donnerveh /supprveh /atm /boutique /concession add /propriete /kick /ban /unban /wl", "staff")
     end
 end)
