@@ -17,6 +17,7 @@ mod inventory;
 mod jobs;
 mod menu;
 mod pause;
+mod points;
 mod screens;
 mod voice;
 
@@ -601,6 +602,10 @@ fn receive(text: &str) {
                 s.look = creator::parse_look(payload);
                 return;
             }
+            if name.starts_with("points:") {
+                points::event_in(name, payload);
+                return;
+            }
             if name.starts_with("inv:") {
                 inventory::event(name, payload);
                 return;
@@ -735,6 +740,9 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
         return keyboard;
     }
     if !chat_open() {
+        if message == WM_KEYDOWN && points::is_key(wparam) && points::press() {
+            return true;
+        }
         if message == WM_KEYDOWN && pause::opens(wparam) {
             pause::show();
             return true;
@@ -888,6 +896,9 @@ fn paint_screens(p: &mut Painter) {
     }
     if let Some(view) = s.view {
         tags(p, &s.remotes, &view, w, h, vh);
+        if s.screen == Screen::Playing {
+            points::paint(p, &view, w, h, vh);
+        }
     }
     if s.screen == Screen::Playing {
         screens::hud(p, &s, w, h, vh);
