@@ -20,6 +20,7 @@ mod pause;
 mod points;
 mod screens;
 mod voice;
+mod wardrobe;
 
 pub use clock::bind as bind_clock;
 pub use inventory::{Piece, tenue as worn_pieces};
@@ -280,7 +281,7 @@ pub fn chat_open() -> bool {
 }
 
 pub fn takes_input() -> bool {
-    chat_open() || menu_open() || console::open() || inventory::open() || jobs::open() || pause::open() || held_after_chat()
+    chat_open() || menu_open() || console::open() || inventory::open() || jobs::open() || wardrobe::open() || pause::open() || held_after_chat()
 }
 
 fn held_after_chat() -> bool {
@@ -620,6 +621,7 @@ fn receive(text: &str) {
                 ("rp:argent", [cash, bank]) => s.money = cash.parse().ok().zip(bank.parse().ok()),
                 ("rp:metier", [label, grade]) => s.job = Some(format!("{label} - {grade}")),
                 _ if name.starts_with("metier:") => jobs::event_in(name, payload),
+                _ if name == "garderobe:ouvrir" || name == "garage:ouvrir" => wardrobe::event_in(name, payload),
                 _ => {}
             }
         }
@@ -708,6 +710,15 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
     if message == WM_KEYDOWN && wparam == jobs::VK_F6 && !chat_open() && !pause::open() && lock().screen == Screen::Playing {
         jobs::toggle();
         return true;
+    }
+    if wardrobe::open() {
+        if message == WM_KEYDOWN {
+            wardrobe::key_down(wparam);
+            if !wardrobe::open() {
+                HELD_AFTER_CHAT.store(wparam, Ordering::Relaxed);
+            }
+        }
+        return keyboard;
     }
     if jobs::open() {
         if message == WM_KEYDOWN {
@@ -872,6 +883,9 @@ pub fn paint(p: &mut Painter) {
     paint_screens(p);
     if jobs::open() {
         jobs::paint(p, p.full_h() / 100.0);
+    }
+    if wardrobe::open() {
+        wardrobe::paint(p, p.full_h() / 100.0);
     }
     if console::open() {
         let (w, h) = (p.full_w(), p.full_h());

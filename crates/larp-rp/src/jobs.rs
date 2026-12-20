@@ -221,11 +221,11 @@ pub(crate) fn toggle() {
     lock().outbox.push(event("metier:menu", &[]));
 }
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn event(name: &str, args: &[String]) -> String {
+pub(crate) fn event(name: &str, args: &[String]) -> String {
     format!("EVENT {name}\t[{}]", args.join(","))
 }
 
