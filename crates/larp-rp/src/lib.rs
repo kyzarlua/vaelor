@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use larp_ui::primitives::{Rect, SLOT_CORNER, SLOT_MIDDLE, SLOT_TOP};
+use larp_ui::primitives::{Rect, Shape, SLOT_CORNER, SLOT_MIDDLE, SLOT_TOP};
 use larp_ui::theme::{Rgba, TypeToken};
 use larp_ui::views::Painter;
 
 mod clock;
 mod console;
+mod jobs;
 mod menu;
 mod screens;
 mod voice;
@@ -263,7 +264,7 @@ pub fn chat_open() -> bool {
 }
 
 pub fn takes_input() -> bool {
-    chat_open() || menu_open() || console::open() || held_after_chat()
+    chat_open() || menu_open() || console::open() || jobs::open() || held_after_chat()
 }
 
 fn held_after_chat() -> bool {
@@ -585,6 +586,7 @@ fn receive(text: &str) {
             match (name, fields.as_slice()) {
                 ("rp:argent", [cash, bank]) => s.money = cash.parse().ok().zip(bank.parse().ok()),
                 ("rp:metier", [label, grade]) => s.job = Some(format!("{label} - {grade}")),
+                _ if name.starts_with("metier:") => jobs::event_in(name, payload),
                 _ => {}
             }
         }
@@ -645,6 +647,16 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
     if console::open() {
         if message == WM_KEYDOWN {
             console::key_down(wparam);
+        }
+        return keyboard;
+    }
+    if message == WM_KEYDOWN && wparam == jobs::VK_F6 && !chat_open() && lock().screen == Screen::Playing {
+        jobs::toggle();
+        return true;
+    }
+    if jobs::open() {
+        if message == WM_KEYDOWN {
+            jobs::key_down(wparam);
         }
         return keyboard;
     }
@@ -784,6 +796,9 @@ fn fit(p: &mut Painter, s: &str, tok: TypeToken, max_w: f32) -> String {
 
 pub fn paint(p: &mut Painter) {
     paint_screens(p);
+    if jobs::open() {
+        jobs::paint(p, p.full_h() / 100.0);
+    }
     if console::open() {
         let (w, h) = (p.full_w(), p.full_h());
         console::paint(p, w, h, h / 100.0);
