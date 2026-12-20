@@ -12,6 +12,7 @@ use larp_ui::views::Painter;
 
 mod clock;
 mod console;
+mod creator;
 mod menu;
 mod screens;
 mod voice;
@@ -114,11 +115,13 @@ struct Form {
     birth: String,
     female: bool,
     field: usize,
+    step: usize,
+    look: [usize; creator::LOOK_N],
 }
 
 impl Form {
     const fn new() -> Self {
-        Self { first: String::new(), last: String::new(), birth: String::new(), female: false, field: 0 }
+        Self { first: String::new(), last: String::new(), birth: String::new(), female: false, field: 0, step: 0, look: [0; creator::LOOK_N] }
     }
 }
 
@@ -151,6 +154,8 @@ struct State {
     confirm_delete: bool,
     money: Option<(i64, i64)>,
     job: Option<String>,
+    pending_look: Option<(usize, String)>,
+    look: Vec<(String, usize)>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -174,12 +179,18 @@ static STATE: Mutex<State> = Mutex::new(State {
     confirm_delete: false,
     money: None,
     job: None,
+    pending_look: None,
+    look: Vec::new(),
 });
 static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
 static HELD_AFTER_CHAT: AtomicUsize = AtomicUsize::new(0);
 static MENU_OPEN: AtomicBool = AtomicBool::new(true);
 static MENU_SHOWN: AtomicBool = AtomicBool::new(true);
 static FIRST_PLAY: OnceLock<Instant> = OnceLock::new();
+
+pub fn appearance() -> Vec<(String, usize)> {
+    lock().look.clone()
+}
 
 fn lock() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -491,6 +502,11 @@ fn receive(text: &str) {
         "PLAYING" => {
             set_screen(&mut s, Screen::Playing);
             FIRST_PLAY.get_or_init(Instant::now);
+            if let Some((slot, json)) = s.pending_look.take()
+                && slot == s.chosen
+            {
+                s.outbox.push(format!("EVENT perso:apparence\t[{json}]"));
+            }
             system_line(&mut s, format!("Tu incarnes {rest}"));
         }
         "KICKED" => {
@@ -576,6 +592,10 @@ fn receive(text: &str) {
         }
         "EVENT" => {
             let (name, payload) = rest.split_once('\t').unwrap_or((rest, "[]"));
+            if name == "perso:apparence" {
+                s.look = creator::parse_look(payload);
+                return;
+            }
             let fields: Vec<String> = payload
                 .trim_start_matches('[')
                 .trim_end_matches(']')
@@ -800,7 +820,7 @@ fn paint_screens(p: &mut Painter) {
     let vh = h / 100.0;
     match s.screen {
         Screen::Select if menu_open() => return menu::select(p, &s, w, h, vh),
-        Screen::Create if menu_open() => return menu::create(p, &s, w, h, vh),
+        Screen::Create if menu_open() => return creator::draw(p, &s, w, h, vh),
         Screen::Connecting if menu_open() => return screens::connecting(p, &s, w, h, vh),
         Screen::Playing if !arrived(s.view.map(|v| v.pos)) => return screens::connecting(p, &s, w, h, vh),
         _ => {}

@@ -1,10 +1,8 @@
 use super::*;
 
 const BLACK: Rgba = Rgba::hex(0x000000);
-const PANEL: Rgba = Rgba::hex(0x141416).with_alpha(184);
 const CARD: Rgba = Rgba::hex(0x080A10).with_alpha(158);
 const CARD_ACTIVE: Rgba = Rgba::hex(0x080A10).with_alpha(214);
-const FIELD: Rgba = Rgba::hex(0x000000).with_alpha(89);
 const LINE: Rgba = WHITE.with_alpha(36);
 const SOFT: Rgba = WHITE.with_alpha(184);
 const VERRE: Rgba = WHITE.with_alpha(20);
@@ -15,7 +13,7 @@ pub(super) fn key_down(vk: usize, lparam: isize) {
     let mut s = lock();
     match s.screen {
         Screen::Select => select_key(&mut s, vk),
-        Screen::Create => create_key(&mut s, vk, lparam),
+        Screen::Create => creator::key(&mut s, vk, lparam),
         Screen::Connecting | Screen::Playing => {}
     }
 }
@@ -36,6 +34,7 @@ fn select_key(s: &mut State, vk: usize) {
                 s.outbox.push(format!("PLAY {slot}"));
             } else {
                 s.form = Form::new();
+                s.pending_look = None;
                 set_screen(s, Screen::Create);
             }
         }
@@ -52,44 +51,7 @@ fn select_key(s: &mut State, vk: usize) {
     }
 }
 
-fn create_key(s: &mut State, vk: usize, lparam: isize) {
-    match vk {
-        VK_ESCAPE => set_screen(s, Screen::Select),
-        VK_TAB | VK_DOWN => s.form.field = (s.form.field + 1) % 4,
-        VK_UP => s.form.field = (s.form.field + 3) % 4,
-        VK_LEFT | VK_RIGHT if s.form.field == 3 => s.form.female = vk == VK_RIGHT,
-        VK_BACK => {
-            match s.form.field {
-                0 => s.form.first.pop(),
-                1 => s.form.last.pop(),
-                2 => s.form.birth.pop(),
-                _ => None,
-            };
-        }
-        VK_RETURN => match checked(&s.form) {
-            Ok((first, last, birth)) => {
-                let sex = if s.form.female { 'f' } else { 'm' };
-                let slot = s.chosen;
-                s.error = None;
-                s.outbox.push(format!("CREATE {slot}\t{first}\t{last}\t{birth}\t{sex}"));
-            }
-            Err(e) => s.error = Some(e.to_string()),
-        },
-        _ => {
-            for c in typed(vk, lparam) {
-                let form = &mut s.form;
-                match form.field {
-                    0 if name_char(c) && form.first.chars().count() < PART_MAX => form.first.push(c),
-                    1 if name_char(c) && form.last.chars().count() < PART_MAX => form.last.push(c),
-                    2 if c.is_ascii_digit() && form.birth.len() < 8 => form.birth.push(c),
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-fn name_char(c: char) -> bool {
+pub(super) fn name_char(c: char) -> bool {
     c.is_alphabetic() || c == '-' || c == '\'' || c == ' '
 }
 
@@ -107,7 +69,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-fn checked(form: &Form) -> Result<(String, String, String), &'static str> {
+pub(super) fn checked(form: &Form) -> Result<(String, String, String), &'static str> {
     let (first, last) = (capitalized(&form.first), capitalized(&form.last));
     if !(2..=PART_MAX).contains(&first.chars().count()) {
         return Err("Le prénom doit faire entre 2 et 20 lettres");
@@ -153,11 +115,11 @@ fn initials(c: &Character) -> String {
     c.first.chars().take(1).chain(c.last.chars().take(1)).flat_map(char::to_uppercase).collect()
 }
 
-fn mid_base(tok: TypeToken, mid: f32) -> f32 {
+pub(super) fn mid_base(tok: TypeToken, mid: f32) -> f32 {
     mid + tok.size * 0.36
 }
 
-fn centered(p: &mut Painter, s: &str, cx: f32, baseline: f32, tok: TypeToken, color: Rgba) {
+pub(super) fn centered(p: &mut Painter, s: &str, cx: f32, baseline: f32, tok: TypeToken, color: Rgba) {
     let w = p.measure(s, tok, false);
     p.text(s, cx - w * 0.5, baseline, tok, color, false);
 }
@@ -201,7 +163,7 @@ fn button_width(p: &mut Painter, label: &str, vh: f32) -> f32 {
     p.measure(label, token(1.35 * vh, true), false) + 4.0 * vh
 }
 
-fn hints(p: &mut Painter, keys: &[(&str, &str)], x: f32, mid: f32, vh: f32, right_aligned: bool) {
+pub(super) fn hints(p: &mut Painter, keys: &[(&str, &str)], x: f32, mid: f32, vh: f32, right_aligned: bool) {
     let key_tok = token(1.05 * vh, true);
     let label_tok = token(1.15 * vh, false);
     let (pad, kh, gap, group_gap) = (0.7 * vh, 2.3 * vh, 0.6 * vh, 2.2 * vh);
@@ -365,135 +327,4 @@ pub(super) fn select(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
         keys.push(("Suppr", "Supprimer"));
     }
     hints(p, &keys, w - 5.0 * vh, h - 5.6 * vh, vh, true);
-}
-
-pub(super) fn create(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
-    screens::backdrop(p, w, h);
-    shade(p, h - 25.0 * vh, w, 25.0 * vh, 0, 150);
-    let blink = (started().elapsed().as_secs_f32() * 2.0) as u32 % 2 == 0;
-    let form = &s.form;
-
-    let x = 3.0 * vh;
-    p.text("Création de personnage", x, 12.4 * vh, token(2.3 * vh, true), WHITE, false);
-
-    let dw = 36.0 * vh;
-    let field_h = 7.4 * vh;
-    let dh = 10.0 * vh + field_h * 4.0;
-    let dock = Rect::new(x, 14.4 * vh, dw, dh);
-    p.rect(Rect::new(dock.x, dock.y + 0.8 * vh, dw, dh), BLACK.with_alpha(70), 1.2 * vh);
-    bordered(p, dock, 1.2 * vh, 0.1 * vh, LINE, PANEL);
-    let ix = dock.x + 1.8 * vh;
-    let iw = dw - 3.6 * vh;
-    p.text("Identité", ix, dock.y + 3.4 * vh, token(1.65 * vh, true), WHITE, false);
-    let step = format!("EMPLACEMENT {}", s.chosen + 1);
-    let step_tok = token(1.0 * vh, true);
-    let step_w = step.chars().count() as f32 * 0.1 * vh + p.measure(&step, step_tok, false);
-    spaced(p, &step, ix + iw - step_w, dock.y + 3.4 * vh, step_tok, MUTED, 0.1 * vh);
-    p.rect(Rect::new(ix, dock.y + 4.9 * vh, iw, 0.1 * vh), LINE, 0.0);
-    spaced(p, "INFORMATIONS", ix, dock.y + 7.6 * vh, token(1.0 * vh, true), MUTED, 0.13 * vh);
-
-    let label_tok = token(1.0 * vh, true);
-    let text_tok = token(1.35 * vh, false);
-    let box_h = 3.9 * vh;
-    let radius = 0.8 * vh;
-    let labels = ["PRÉNOM", "NOM", "DATE DE NAISSANCE", "SEXE"];
-    for (i, label) in labels.iter().enumerate() {
-        let top = dock.y + 9.4 * vh + i as f32 * field_h;
-        let focused = form.field == i;
-        spaced(p, label, ix, top + 1.0 * vh, label_tok, if focused { ACCENT } else { MUTED }, 0.08 * vh);
-        let by = top + 2.0 * vh;
-        let mid = by + box_h * 0.5;
-        let edge = |on: bool| if on { (0.14 * vh, ACCENT.with_alpha(220)) } else { (0.1 * vh, LINE) };
-        match i {
-            0 | 1 => {
-                let (value, hint) = if i == 0 { (&form.first, "John") } else { (&form.last, "Doe") };
-                let (ew, ec) = edge(focused);
-                bordered(p, Rect::new(ix, by, iw, box_h), radius, ew, ec, FIELD);
-                let tx = ix + 1.2 * vh;
-                let typed_w = if value.is_empty() {
-                    p.text(hint, tx, mid_base(text_tok, mid), text_tok, FAINT, false);
-                    0.0
-                } else {
-                    p.text(value, tx, mid_base(text_tok, mid), text_tok, WHITE, false)
-                };
-                if focused && blink {
-                    p.rect(Rect::new(tx + typed_w + 0.1 * vh, mid - 0.8 * vh, 0.12 * vh, 1.6 * vh), ACCENT, 0.0);
-                }
-            }
-            2 => {
-                let b = &form.birth;
-                let part = |from: usize, to: usize| b.get(from..to.min(b.len())).unwrap_or("").to_string();
-                let parts = [(part(0, 2), "JJ", 7.0 * vh, 0), (part(2, 4), "MM", 7.0 * vh, 2), (part(4, 8), "AAAA", 10.0 * vh, 4)];
-                let filling = match b.len() {
-                    0..2 => 0,
-                    2..4 => 2,
-                    _ => 4,
-                };
-                let mut bx = ix;
-                for (n, (value, hint, pw, start)) in parts.iter().enumerate() {
-                    let on = focused && filling == *start;
-                    let (ew, ec) = edge(on);
-                    bordered(p, Rect::new(bx, by, *pw, box_h), radius, ew, ec, FIELD);
-                    let cx = bx + pw * 0.5;
-                    if value.is_empty() {
-                        centered(p, hint, cx, mid_base(text_tok, mid), text_tok, FAINT);
-                    } else {
-                        centered(p, value, cx, mid_base(text_tok, mid), text_tok, WHITE);
-                    }
-                    if on && blink {
-                        let vw = p.measure(value, text_tok, false);
-                        let caret_x = if value.is_empty() { cx } else { cx + vw * 0.5 + 0.1 * vh };
-                        p.rect(Rect::new(caret_x, mid - 0.8 * vh, 0.12 * vh, 1.6 * vh), ACCENT, 0.0);
-                    }
-                    bx += pw;
-                    if n < 2 {
-                        let slash_tok = token(1.35 * vh, false);
-                        centered(p, "/", bx + 1.0 * vh, mid_base(slash_tok, mid), slash_tok, FAINT);
-                        bx += 2.0 * vh;
-                    }
-                }
-            }
-            _ => {
-                let half = (iw - 1.0 * vh) * 0.5;
-                for (n, label) in ["Homme", "Femme"].iter().enumerate() {
-                    let chosen = form.female == (n == 1);
-                    let r = Rect::new(ix + n as f32 * (half + 1.0 * vh), by, half, box_h);
-                    let (edge_w, edge_c, fill) = if chosen {
-                        (0.14 * vh, if focused { ACCENT } else { ACCENT.with_alpha(160) }, ACCENT.with_alpha(70))
-                    } else {
-                        (0.1 * vh, LINE, FIELD)
-                    };
-                    bordered(p, r, radius, edge_w, edge_c, fill);
-                    let tok = token(1.35 * vh, chosen);
-                    centered(p, label, r.x + half * 0.5, mid_base(tok, mid), tok, if chosen { WHITE } else { SOFT });
-                }
-            }
-        }
-    }
-
-    let label = "Terminer la création";
-    let tok = token(1.45 * vh, true);
-    let dot_d = 0.7 * vh;
-    let bw = p.measure(label, tok, false) + 5.0 * vh + dot_d;
-    let bh = 5.0 * vh;
-    let btn = Rect::new(w - 3.0 * vh - bw, h - 3.0 * vh - bh, bw, bh);
-    p.rect(Rect::new(btn.x - 0.5 * vh, btn.y - 0.5 * vh, bw + 1.0 * vh, bh + 1.0 * vh), ACCENT.with_alpha(40), 1.6 * vh);
-    bordered(p, btn, 1.1 * vh, 0.1 * vh, WHITE.with_alpha(51), ACCENT);
-    let mid = btn.y + bh * 0.5;
-    p.text(label, btn.x + 2.2 * vh, mid_base(tok, mid), tok, WHITE, false);
-    p.rect(Rect::new(btn.right() - 2.2 * vh - dot_d, mid - dot_d * 0.5, dot_d, dot_d), WHITE, dot_d * 0.5);
-    if let Some(e) = &s.error {
-        let etok = token(1.3 * vh, true);
-        let ew = p.measure(e, etok, false);
-        p.text(e, btn.x - 2.0 * vh - ew, mid_base(etok, mid), etok, ERROR_TEXT, false);
-    }
-
-    hints(
-        p,
-        &[("↑ ↓", "Champ"), ("← →", "Sexe"), ("Entrée", "Valider"), ("Échap", "Retour")],
-        x,
-        h - 5.5 * vh,
-        vh,
-        false,
-    );
 }
