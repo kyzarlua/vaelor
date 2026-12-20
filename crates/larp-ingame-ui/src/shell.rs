@@ -469,6 +469,9 @@ impl OverlayShell {
             self.hint.show(ToastKind::BootHint, t, HINT_SECONDS);
             host.trigger_toast(ToastKind::BootHint);
         }
+        if larp_rp::take_settings_request() {
+            self.open_from_menu(t, host);
+        }
         self.poll_bundle(t, host);
         self.hint.tick(t);
         self.notice.tick(t);
