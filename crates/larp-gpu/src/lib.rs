@@ -90,6 +90,7 @@ mod copystat;
 #[cfg(feature = "diagnostics")]
 pub use copystat::Counting;
 mod cullfirst;
+mod texblank;
 pub mod descriptor;
 pub mod device;
 mod draw;

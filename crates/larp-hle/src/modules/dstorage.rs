@@ -1499,6 +1499,62 @@ fn free_roam_allows(offset: u64, archive: &str, size: u64) -> bool {
     allowed.as_ref().is_none_or(|set| set.contains(&offset))
 }
 
+fn mip_blanked(request: &Request) -> bool {
+    static LIST: OnceLock<Option<Vec<String>>> = OnceLock::new();
+    static SEEN: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+    let Some(list) = LIST
+        .get_or_init(|| {
+            let text = std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name("dsblank.txt")).ok()?;
+            Some(text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        })
+        .as_ref()
+    else {
+        return false;
+    };
+    let archive = file_id(request).and_then(store::FileId::basename).unwrap_or("?");
+    let at = format!("{archive}@{:#x}", request.offset);
+    if list.iter().any(|l| l == "?")
+        && SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(archive.to_string())
+    {
+        tracing::info!(archive, offset = format_args!("{:#x}", request.offset), "mip archive");
+    }
+    list.iter().any(|l| *l == archive || *l == at)
+}
+
+fn text_patched(request: &Request, out: &mut [u8]) {
+    static LIST: OnceLock<Option<Vec<(Vec<u8>, Vec<u8>)>>> = OnceLock::new();
+    let Some(list) = LIST
+        .get_or_init(|| {
+            let text = std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name("dspatch.txt")).ok()?;
+            Some(
+                text.lines()
+                    .filter_map(|l| {
+                        let (from, to) = l.split_once('|')?;
+                        let from = from.as_bytes().to_vec();
+                        let mut to = to.as_bytes().to_vec();
+                        to.resize(from.len(), b' ');
+                        (!from.is_empty()).then_some((from, to))
+                    })
+                    .collect(),
+            )
+        })
+        .as_ref()
+    else {
+        return;
+    };
+    for (from, to) in list {
+        let finder = memchr::memmem::Finder::new(from);
+        let hits: Vec<usize> = finder.find_iter(out).collect();
+        for &at in &hits {
+            out[at..at + from.len()].copy_from_slice(to);
+        }
+        if !hits.is_empty() {
+            let archive = file_id(request).and_then(store::FileId::basename).unwrap_or("?");
+            tracing::info!(archive, offset = format_args!("{:#x}", request.offset), hits = hits.len(), text = %String::from_utf8_lossy(from), "dspatch");
+        }
+    }
+}
+
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 #[inline(never)]
@@ -2372,6 +2428,10 @@ fn into_destination(
             // does not bring are zeros. Pooled mip buffers (`larp_gpu::mips`)
             // hold an earlier read's bytes, and detiling reads every byte.
             zero_rest(out, written);
+            text_patched(request, &mut out[..written]);
+            if mip_blanked(request) {
+                out.fill(0);
+            }
             return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
@@ -2385,6 +2445,9 @@ fn into_destination(
     // least `len`, and nothing else writes it until completion.
     let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
     let done = fill(out);
+    if let Ok(written) = done {
+        text_patched(request, &mut out[..written.min(len)]);
+    }
     // The GPU side is told the bytes changed once they are in: `fill` reads
     // the file and decodes, and told before it a submission or a texture
     // drain that began meanwhile took the destination half written, with

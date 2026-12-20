@@ -1295,7 +1295,7 @@ pub fn landed(into: Destination, ok: bool) {
     // The buffer, once all its bytes have landed, with what its change
     // needs for the detiling (or, a read for the check, the found texture).
     enum Work {
-        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool) },
+        Change { id: u64, shape: Arc<Shape>, hosted: Arc<Hosted>, new: (u32, u32), cpu: bool, image: Image, origin: (Kind, bool), key: [u32; 14] },
         Check(Box<Check>, Image),
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
@@ -1358,7 +1358,7 @@ pub fn landed(into: Destination, ok: bool) {
         let c = r.changes.iter_mut().find(|c| c.id == id)?;
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin, key: r.key }));
         }
         // (Nothing to detile: the change goes on without it.)
         c.open -= 1;
@@ -1390,7 +1390,8 @@ pub fn landed(into: Destination, ok: bool) {
             compare(&check, handle, &d.hashes);
             return;
         }
-        Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+        Work::Change { id, shape, hosted, new, cpu, image, origin, key } => {
+            crate::texblank::blank(&key, handle, bytes.as_ptr().cast_mut(), bytes.len());
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check(), true);
             if (d.upload.is_some() || d.untile.is_some()) && mips_precreate_enabled() {
@@ -3004,6 +3005,9 @@ thread_local! {
 pub fn hand_out_loaded(l: &Loaded) -> u64 {
     let _zone = larp_tracy::zone!("mips: a loaded texture handed out");
     add(LOADED_HANDED, 1);
+    if l.memory != 0 {
+        crate::texblank::blank(&l.desc, l.texture as u64, l.memory as *mut u8, l.size as usize);
+    }
     let key = crate::resource::placed_desc_key(&l.desc);
     let shape = crate::texevents::handle_shape(&key, 0);
     let hosted = shape.as_deref().and_then(Hosted::for_loaded);

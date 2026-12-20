@@ -1875,6 +1875,7 @@ pub(crate) fn placed(view: &View) {
     if crate::mips::is_handle(address) {
         return;
     }
+    crate::texblank::seen(resource, address);
     // A loaded texture of a resource's chunks is at a handle: a view in a
     // resource's chunk is counted (`crate::mips::arena_texture`, must be 0),
     // and served as before.
@@ -4127,6 +4128,9 @@ const LOCK_COUNTS: Counts = Counts { textures: LOCK_TEXTURES, bytes: LOCK_BYTES,
 /// the statement ([`object_made`]) and notes it made, so the next submission
 /// makes those slots and then sends the fill, both ahead of its lists.
 fn feed(address: u64, found: Vec<crate::resource::AtAddress>, fill: Fill, counts: &Counts, from: u32) -> usize {
+    for t in &found {
+        crate::texblank::seen(unsafe { &*std::ptr::from_ref(&t.desc).cast::<[u32; 14]>() }, address);
+    }
     let mut unmade = Vec::new();
     let uploaded = feed_made(address, found, fill, counts, from, &mut unmade);
     for resource in unmade {

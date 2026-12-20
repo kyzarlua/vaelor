@@ -82,6 +82,30 @@ function IsPlayerStaff(id)
     return id == 0 or field(id, "role") ~= nil
 end
 
+function IsPlayerAceAllowed(id, permission)
+    if id == 0 then
+        return true
+    end
+    local aces = natives.aces()
+    if not aces then
+        return IsPlayerStaff(id)
+    end
+    local role = field(id, "role") or "joueur"
+    local allowed = false
+    for _, ace in ipairs(aces) do
+        local who, perm, mode = ace[1], ace[2], ace[3]
+        local prefix = perm:match("^(.-)%*$")
+        local hit = perm == permission or (prefix and permission:sub(1, #prefix) == prefix)
+        if hit and (who == role or who == "*") then
+            if mode == "deny" then
+                return false
+            end
+            allowed = true
+        end
+    end
+    return allowed
+end
+
 function GetPlayerCoords(id)
     local p = natives.player(tonumber(id) or -1)
     if not p then
@@ -137,6 +161,18 @@ end
 
 json = { encode = natives.json_encode, decode = natives.json_decode }
 
+function GetConvar(name, default)
+    return natives.convar(tostring(name)) or default
+end
+
+function GetConvarInt(name, default)
+    return math.tointeger(tonumber(natives.convar(tostring(name)))) or default
+end
+
+function SetConvar(name, value)
+    natives.convar_set(tostring(name), tostring(value))
+end
+
 function __tick()
     if #threads == 0 then
         return
@@ -163,7 +199,7 @@ function __command(source, name, raw)
     if not c then
         return false
     end
-    if c.restricted and not IsPlayerStaff(source) then
+    if c.restricted and not IsPlayerAceAllowed(source, "command." .. name:lower()) then
         Notify(source, "Serveur", "Commande réservée au staff", "info")
         return true
     end

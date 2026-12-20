@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const MAX_PLAYERS: usize = 32;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const STATE_EVERY: Duration = Duration::from_millis(100);
 const NAME_MAX: usize = 24;
@@ -63,6 +62,7 @@ struct Server {
     saved: HashMap<String, [Option<Character>; SLOTS]>,
     dir: PathBuf,
     name: String,
+    max_players: usize,
     tokens: HashMap<String, String>,
     kicked: HashMap<IpAddr, Instant>,
     clock: f64,
@@ -238,6 +238,29 @@ impl Server {
 
     fn log(&self, text: &str) {
         println!("{text}");
+        let current = self.path("serveur.log");
+        let day = |t: std::time::SystemTime| {
+            t.duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_secs() / 86400) as i64).unwrap_or(0)
+        };
+        if let Some(old) = std::fs::metadata(&current).and_then(|m| m.modified()).ok().map(day) {
+            if old != unix_now().div_euclid(86400) {
+                let (y, m, d) = civil(old);
+                let dir = self.path("journaux");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::rename(&current, dir.join(format!("serveur-{y}-{m:02}-{d:02}.log")));
+                let mut archives: Vec<_> = std::fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "log"))
+                    .collect();
+                archives.sort();
+                for p in archives.iter().rev().skip(30) {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(self.path("serveur.log")) {
             let _ = writeln!(f, "[{} UTC] {text}", stamp());
         }
@@ -652,13 +675,24 @@ impl Server {
                     .and_then(|id| self.players.iter().find(|(_, p)| p.id == id))
                     .map(|(a, p)| (*a, p.account.clone()));
                 let Some((addr, account)) = target else {
-                    self.reply(by, &format!("Usage : /{cmd} <id> [raison]"));
+                    self.reply(by, &format!("Usage : /{cmd} <id> {}[raison]", if cmd == "ban" { "[2h|3j] " } else { "" }));
                     return true;
                 };
-                let reason = if tail.is_empty() { "aucune raison".to_string() } else { tail };
+                let hours = word(&tail, 0)
+                    .strip_suffix(['h', 'j'])
+                    .and_then(|n| n.parse::<i64>().ok())
+                    .filter(|n| cmd == "ban" && *n > 0)
+                    .map(|n| if word(&tail, 0).ends_with('j') { n * 24 } else { n });
+                let tail = if hours.is_some() { after_words(&tail, 1).to_string() } else { tail };
+                let stored = if tail.is_empty() { "aucune raison".to_string() } else { tail };
+                let reason = match hours {
+                    Some(h) => format!("{stored}, {h} h"),
+                    None => stored.clone(),
+                };
                 if cmd == "ban" {
                     let mut bans = lines(&self.path("bans.txt"));
-                    bans.push(format!("{account}\t{}\t{reason}", addr.ip()));
+                    let until = hours.map_or(String::new(), |h| format!("~{}\t", unix_now() + h * 3600));
+                    bans.push(format!("{account}\t{}\t{until}{stored}", addr.ip()));
                     write_lines(&self.path("bans.txt"), &bans);
                     self.send(addr, &format!("DENIED Banni : {reason}"));
                 } else {
@@ -851,8 +885,14 @@ impl Server {
 
     fn refused(&self, account: &str, token: &str, ip: IpAddr) -> Option<String> {
         let ip = ip.to_string();
-        if let Some(ban) = lines(&self.path("bans.txt")).into_iter().find(|l| word(l, 0) == account || word(l, 1) == ip) {
-            return Some(format!("Banni : {}", after_words(&ban, 2)));
+        let now = unix_now();
+        let bans = lines(&self.path("bans.txt"));
+        let until = |l: &str| word(l, 2).strip_prefix('~').and_then(|t| t.parse::<i64>().ok());
+        if let Some(ban) = bans.iter().find(|l| (word(l, 0) == account || word(l, 1) == ip) && until(l).is_none_or(|t| t > now)) {
+            return Some(match until(ban) {
+                Some(t) => format!("Banni encore {} h : {}", (t - now + 3599) / 3600, after_words(ban, 3)),
+                None => format!("Banni : {}", after_words(ban, 2)),
+            });
         }
         let whitelist = lines(&self.path("whitelist.txt"));
         if !whitelist.is_empty() && !whitelist.iter().any(|l| word(l, 0) == account) {
@@ -874,7 +914,7 @@ impl Server {
         if let Some(player) = self.players.get_mut(&from) {
             player.seen = Instant::now();
             let (id, account) = (player.id, player.account.clone());
-            self.send(from, &format!("WELCOME {id} {MAX_PLAYERS}"));
+            self.send(from, &format!("WELCOME {id} {}", self.max_players));
             self.chars(from, &account);
             return;
         }
@@ -890,7 +930,7 @@ impl Server {
             self.send(from, &format!("DENIED {reason}"));
             return;
         }
-        if self.players.len() >= MAX_PLAYERS {
+        if self.players.len() >= self.max_players {
             self.send(from, "FULL");
             return;
         }
@@ -902,8 +942,8 @@ impl Server {
         let id = self.next_id;
         self.next_id += 1;
         let role = self.role(&account).map(|r| format!(" [{r}]")).unwrap_or_default();
-        self.log(&format!("+ {account}{role} ({from}) id {id}, {}/{MAX_PLAYERS}", self.players.len() + 1));
-        self.send(from, &format!("WELCOME {id} {MAX_PLAYERS}"));
+        self.log(&format!("+ {account}{role} ({from}) id {id}, {}/{}", self.players.len() + 1, self.max_players));
+        self.send(from, &format!("WELCOME {id} {}", self.max_players));
         self.chars(from, &account);
         self.players.insert(
             from,
@@ -914,7 +954,7 @@ impl Server {
 
     fn leave(&mut self, from: SocketAddr) {
         if let Some(player) = self.players.remove(&from) {
-            self.log(&format!("- {} ({from}), {}/{MAX_PLAYERS}", player.account, self.players.len()));
+            self.log(&format!("- {} ({from}), {}/{}", player.account, self.players.len(), self.max_players));
             if let Some(name) = &player.character {
                 self.broadcast(&format!("LEAVE {name}"));
             }
@@ -923,7 +963,7 @@ impl Server {
     }
 
     fn pong(&self, from: SocketAddr) {
-        let mut reply = format!("PONG {} {MAX_PLAYERS} {}", self.players.len(), self.name);
+        let mut reply = format!("PONG {} {} {}", self.players.len(), self.max_players, self.name);
         if let Some(country) = &self.country {
             reply.push_str(&format!("\npays\t{country}"));
         }
@@ -985,7 +1025,7 @@ impl Server {
                 println!("{} {} {} {role}", p.id, p.account, p.character.as_deref().unwrap_or("(menu)"));
             }
         } else if !verb.is_empty() && !self.admin(None, &verb, &rest) {
-            println!("Commandes : list, resources, start|restart|stop <ressource>, kick <id> [raison], ban <id> [raison], unban <compte|ip>, wl [add|del <compte>], annonce <texte>, heure HH:MM, date AAAA-MM-JJ, event [add AAAA-MM-JJ HH:MM titre | del <n>]");
+            println!("Commandes : list, resources, start|restart|stop <ressource>, kick <id> [raison], ban <id> [2h|3j] [raison], unban <compte|ip>, wl [add|del <compte>], annonce <texte>, heure HH:MM, date AAAA-MM-JJ, event [add AAAA-MM-JJ HH:MM titre | del <n>]");
         }
     }
 
@@ -1023,13 +1063,14 @@ fn main() {
     let name = ini(&dir.join("serveur.ini"), "name").unwrap_or_else(|| "Serveur RP".to_string());
     let minute_ms = ini(&dir.join("serveur.ini"), "minute_ms").and_then(|v| v.parse::<f64>().ok()).filter(|v| *v >= 100.0).unwrap_or(2000.0);
     let utc_offset = ini(&dir.join("serveur.ini"), "utc_offset").and_then(|v| v.parse::<i64>().ok()).filter(|v| (-12..=14).contains(v)).unwrap_or(1);
+    let max_players = ini(&dir.join("serveur.ini"), "max_players").and_then(|v| v.parse::<usize>().ok()).filter(|v| (1..=64).contains(v)).unwrap_or(32);
     let country = ini(&dir.join("serveur.ini"), "country").map(|c| c.to_uppercase()).filter(|c| c.len() == 2 && c.chars().all(|c| c.is_ascii_alphabetic()));
     let clock = std::fs::read_to_string(dir.join("horloge.txt"))
         .ok()
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or_else(|| unix_now().div_euclid(86400) * 86400 + 12 * 3600);
     let dir_copy = dir.clone();
-    println!("{name} sur {bind} ({MAX_PLAYERS} joueurs max). Ctrl+C pour arreter.");
+    println!("{name} sur {bind} ({max_players} joueurs max). Ctrl+C pour arreter.");
     let saved = load(&dir.join("personnages.txt"));
     let tokens = lines(&dir.join("comptes.txt"))
         .iter()
@@ -1043,6 +1084,7 @@ fn main() {
         saved,
         dir,
         name,
+        max_players,
         tokens,
         kicked: HashMap::new(),
         clock: clock as f64,

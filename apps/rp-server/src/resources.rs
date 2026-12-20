@@ -223,6 +223,47 @@ impl Host {
                 }))
             })?,
         )?;
+        let file = self.root.join("convars.txt");
+        n.set(
+            "convar",
+            lua.create_function(move |_, name: String| {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                Ok(text.lines().find_map(|l| {
+                    let l = l.trim().strip_prefix("set ").unwrap_or(l.trim());
+                    let (k, v) = l.split_once(char::is_whitespace)?;
+                    (k == name).then(|| v.trim().trim_matches('"').to_string())
+                }))
+            })?,
+        )?;
+        let file = self.root.join("permissions.txt");
+        n.set(
+            "aces",
+            lua.create_function(move |_, ()| {
+                Ok(std::fs::read_to_string(&file).ok().map(|text| {
+                    text.lines()
+                        .filter_map(|l| {
+                            let mut w = l.split_whitespace();
+                            let role = w.next().filter(|r| !r.starts_with('#'))?;
+                            Some(vec![role.to_string(), w.next()?.to_string(), w.next().unwrap_or("allow").to_string()])
+                        })
+                        .collect::<Vec<_>>()
+                }))
+            })?,
+        )?;
+        let file = self.root.join("convars.txt");
+        n.set(
+            "convar_set",
+            lua.create_function(move |_, (name, value): (String, String)| {
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let mut out: Vec<String> = text
+                    .lines()
+                    .filter(|l| l.trim().strip_prefix("set ").unwrap_or(l.trim()).split_whitespace().next() != Some(&name))
+                    .map(str::to_string)
+                    .collect();
+                out.push(format!("{name} {value}"));
+                std::fs::write(&file, out.join("\n") + "\n").map_err(mlua::Error::external)
+            })?,
+        )?;
         lua.globals().set("__natives", n)?;
         lua.load(include_str!("prelude.lua")).set_name("prelude").exec()
     }

@@ -630,9 +630,14 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
     // owns for this call.
     let (Location { kind, name }, answer) =
         unsafe { (location.read_unaligned(), out.read_unaligned()) };
+    unsafe { dump_movie(kind, name, answer) };
+    unsafe { overwrite_in_place(kind, answer) };
     let Ok(request) = Request::try_from(kind) else {
         return;
     };
+    if request == Request::LoadedByAMovie && unsafe { serve_override(title, out, name) } {
+        return;
+    }
     // SAFETY: the answer the title has just assigned, owned by the caller.
     let Some(answer) = (unsafe { UiText::read(answer) }) else {
         return;
@@ -645,6 +650,94 @@ extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location
         Request::HandedOver => unsafe { keep(&memory) },
         Request::LoadedByAMovie => serve(title, out, name, &memory),
     }
+}
+
+fn served_override(name: &str) -> Option<&'static [u8]> {
+    static SERVED: OnceLock<Mutex<std::collections::HashMap<String, Option<&'static [u8]>>>> = OnceLock::new();
+    let mut served = SERVED.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
+    *served.entry(name.to_owned()).or_insert_with(|| {
+        let file = std::env::current_exe().ok()?.parent()?.join("gfxserve").join(name);
+        Some(&*Box::leak(std::fs::read(file).ok()?.into_boxed_slice()))
+    })
+}
+
+unsafe fn serve_override(title: &Title, out: *mut UiString, name: UiString) -> bool {
+    let Some(name) = (unsafe { UiText::read(name) }) else {
+        return false;
+    };
+    let Some(text) = served_override(name.as_str()).and_then(|movie| address_text(movie, name.as_str())) else {
+        return false;
+    };
+    unsafe { (title.assign_string)(out, text.as_ptr()) };
+    tracing::warn!(name = name.as_str(), "gfx: served override");
+    true
+}
+
+unsafe fn dump_movie(kind: u32, name: UiString, answer: UiString) {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("gfxdump"))) else {
+        return;
+    };
+    if !dir.is_dir() {
+        return;
+    }
+    let name = unsafe { UiText::read(name) }.map(|t| t.as_str().to_owned()).unwrap_or_default();
+    let Some(answer) = (unsafe { UiText::read(answer) }).map(|t| t.as_str().to_owned()) else {
+        return;
+    };
+    let line = format!("{kind}\t{name}\t{answer}\n");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("movies.txt")) {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+    let Some((fields, tag)) = answer.strip_prefix("memory:$").and_then(|r| r.split_once(':')) else {
+        return;
+    };
+    let mut fields = fields.split(',');
+    let (Some(Ok(address)), Some(Ok(len))) = (
+        fields.next().map(|f| usize::from_str_radix(f, 16)),
+        fields.next().map(|f| f.parse::<usize>()),
+    ) else {
+        return;
+    };
+    if kind != 0 || address == 0 || len == 0 || len > 64 << 20 {
+        return;
+    }
+    let file: String = tag.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '_' }).collect();
+    let path = dir.join(format!("{file}_{len}.gfx"));
+    if path.exists() {
+        return;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, len) };
+    let _ = std::fs::write(path, bytes);
+}
+
+unsafe fn overwrite_in_place(kind: u32, answer: UiString) {
+    if kind != 0 {
+        return;
+    }
+    let Some(answer) = (unsafe { UiText::read(answer) }) else {
+        return;
+    };
+    let Some(fields) = answer.as_str().strip_prefix("memory:$").and_then(|r| r.split_once(':')).map(|(f, _)| f) else {
+        return;
+    };
+    let mut fields = fields.split(',');
+    let (Some(Ok(address)), Some(Ok(len))) = (
+        fields.next().map(|f| usize::from_str_radix(f, 16)),
+        fields.next().map(|f| f.parse::<usize>()),
+    ) else {
+        return;
+    };
+    let Some(file) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("gfxserve").join(format!("inplace_{len}.gfx")))) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(file) else {
+        return;
+    };
+    if address == 0 || bytes.len() != len {
+        return;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, len) };
+    tracing::warn!(len, "gfx: overwrote movie in place");
 }
 
 static EXPORTED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];

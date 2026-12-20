@@ -972,7 +972,42 @@ pub(crate) fn pad() -> MapPad {
 /// `base` is the mapped title image and no title thread runs yet. Every
 /// hook's prologue is checked inside the image first, so another build
 /// gets no hook.
+unsafe fn apply_patch_file(base: usize) {
+    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+    let Some(text) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| std::fs::read_to_string(exe.with_file_name("patches.txt")).ok())
+    else {
+        return;
+    };
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let mut parts = line.split_whitespace();
+        let Some(rva) = parts.next().and_then(|r| usize::from_str_radix(r.trim_start_matches("0x"), 16).ok()) else {
+            continue;
+        };
+        let hex: String = parts.collect();
+        let Some(bytes) = (0..hex.len())
+            .step_by(2)
+            .map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
+            .collect::<Option<Vec<u8>>>()
+        else {
+            continue;
+        };
+        let at = (base + rva) as *mut u8;
+        let mut old = 0;
+        unsafe {
+            if VirtualProtect(at.cast(), bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+                continue;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len());
+            VirtualProtect(at.cast(), bytes.len(), old, &mut old);
+        }
+        tracing::warn!(rva = format_args!("{rva:#x}"), len = bytes.len(), "patches.txt: applied");
+    }
+}
+
 pub unsafe fn install(base: usize) {
+    unsafe { apply_patch_file(base) };
     if !*ON {
         return;
     }
