@@ -1,6 +1,6 @@
-# Belvedere RP
+# VÆLOR RP
 
-**Pour jouer :** va dans [Releases](../../releases/latest), télécharge `Belvedere.exe` et lance-le. Il installe le jeu tout seul au premier démarrage, puis se met à jour à chaque nouvelle version.
+**Pour jouer :** va dans [Releases](../../releases/latest), télécharge `VAELOR.exe` et lance-le. Il installe le jeu tout seul au premier démarrage, puis se met à jour à chaque nouvelle version.
 
 Ce dépôt contient le code source (pour les développeurs). Le programme prêt à lancer se trouve uniquement dans les Releases.
 
@@ -14,15 +14,15 @@ An open-source Xbox Series (GDK) compatibility and translation runtime for Windo
 
 **This repository contains no game files, proprietary executables, assets, or SDK binaries.** You must supply your own legally obtained GDK title directory. This project is not affiliated with or endorsed by any console manufacturer, title developer, or publisher.
 
-## Belvedere RP
+## VÆLOR RP
 
 Fork de larp avec un mode RP multijoueur (jusqu'à 4 joueurs) : serveur `apps/rp-server`, pseudos au-dessus des joueurs, chat en jeu, création de personnage.
 
-- Télécharger : `Belvedere.exe` dans les [Releases](../../releases) (vérifiable avec `SHA256SUMS.txt`).
+- Télécharger : `VAELOR.exe` dans les [Releases](../../releases) (vérifiable avec `SHA256SUMS.txt`).
 - Compiler : `cargo build --release -p larp -p rp-server`.
-- Publier une release : `tools\belvedere-release.ps1 -Version vX.Y.Z -Notes "..."` (nécessite `gh auth login`).
+- Publier une release : `tools\vaelor-release.ps1 -Version vX.Y.Z -Notes "..."` (nécessite `gh auth login`).
 
-Le launcher Belvedere est fourni en binaire dans les releases ; son code source n'est pas publié pour l'instant.
+Le launcher VÆLOR est fourni en binaire dans les releases ; son code source n'est pas publié pour l'instant.
 
 ---
 

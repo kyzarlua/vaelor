@@ -912,7 +912,7 @@ impl Server {
             return Some("Tu n'es pas sur la whitelist de ce serveur".to_string());
         }
         if token.len() < TOKEN_MIN {
-            return Some("Client trop ancien, mets Belvedere à jour".to_string());
+            return Some("Client trop ancien, mets VAELOR à jour".to_string());
         }
         if self.tokens.get(account).is_some_and(|t| t != token) {
             return Some("Ce nom est déjà pris par un autre joueur".to_string());

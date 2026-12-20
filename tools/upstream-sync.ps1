@@ -28,9 +28,9 @@ git -C $repo add UPSTREAM
 git -C $repo commit -q -m "larp: mise a jour $tag vers $latest"
 Write-Host "larp mis a jour : $tag -> $latest"
 if ($Release) {
-    $last = gh release view -R kyzarlua/belvedere --json tagName -q .tagName
+    $last = gh release view -R kyzarlua/vaelor --json tagName -q .tagName
     $parts = $last.TrimStart('v').Split('.')
     $next = "v$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
-    & (Join-Path $PSScriptRoot 'belvedere-release.ps1') -Version $next -Notes "Moteur larp $latest."
+    & (Join-Path $PSScriptRoot 'vaelor-release.ps1') -Version $next -Notes "Moteur larp $latest."
     git -C $repo push -q origin HEAD:main
 }
