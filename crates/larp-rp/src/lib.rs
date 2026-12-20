@@ -15,11 +15,13 @@ mod console;
 mod creator;
 mod inventory;
 mod menu;
+mod pause;
 mod screens;
 mod voice;
 
 pub use clock::bind as bind_clock;
 pub use inventory::{Piece, tenue as worn_pieces};
+pub use pause::take_settings_request;
 
 const SEND_EVERY: Duration = Duration::from_millis(100);
 const HELLO_EVERY: Duration = Duration::from_secs(2);
@@ -276,7 +278,7 @@ pub fn chat_open() -> bool {
 }
 
 pub fn takes_input() -> bool {
-    chat_open() || menu_open() || console::open() || inventory::open() || held_after_chat()
+    chat_open() || menu_open() || console::open() || inventory::open() || pause::open() || held_after_chat()
 }
 
 fn held_after_chat() -> bool {
@@ -625,7 +627,11 @@ const PAD_KEYS: [(u32, usize); 7] = [(0x2, VK_F2), (0x4, VK_RETURN), (0x8, VK_ES
 
 pub fn pad_buttons(buttons: u32) {
     let pressed = buttons & !PAD_HELD.swap(buttons, Ordering::Relaxed);
-    if pressed == 0 || !active() || !MENU_OPEN.load(Ordering::Relaxed) {
+    if pressed == 0 || !active() {
+        return;
+    }
+    if pause::open() || !MENU_OPEN.load(Ordering::Relaxed) {
+        pause::pad(pressed);
         return;
     }
     for (bit, vk) in PAD_KEYS {
@@ -701,7 +707,17 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
         }
         return keyboard;
     }
+    if pause::open() {
+        if message == WM_KEYDOWN {
+            pause::key_down(wparam);
+        }
+        return keyboard;
+    }
     if !chat_open() {
+        if message == WM_KEYDOWN && pause::opens(wparam) {
+            pause::show();
+            return true;
+        }
         if message == WM_KEYDOWN && wparam == VK_T {
             let mut s = lock();
             if s.screen != Screen::Playing {
@@ -857,6 +873,9 @@ fn paint_screens(p: &mut Painter) {
     chat(p, &s, vh);
     screens::toasts(p, &s, vh, h);
     inventory::paint(p, w, h);
+    if pause::open() {
+        pause::paint(p, &s, w, h);
+    }
     p.set_opacity(1.0);
 }
 
