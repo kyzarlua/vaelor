@@ -12,11 +12,13 @@ use larp_ui::views::Painter;
 
 mod clock;
 mod console;
+mod inventory;
 mod menu;
 mod screens;
 mod voice;
 
 pub use clock::bind as bind_clock;
+pub use inventory::{Piece, tenue as worn_pieces};
 
 const SEND_EVERY: Duration = Duration::from_millis(100);
 const HELLO_EVERY: Duration = Duration::from_secs(2);
@@ -263,7 +265,7 @@ pub fn chat_open() -> bool {
 }
 
 pub fn takes_input() -> bool {
-    chat_open() || menu_open() || console::open() || held_after_chat()
+    chat_open() || menu_open() || console::open() || inventory::open() || held_after_chat()
 }
 
 fn held_after_chat() -> bool {
@@ -576,6 +578,10 @@ fn receive(text: &str) {
         }
         "EVENT" => {
             let (name, payload) = rest.split_once('\t').unwrap_or((rest, "[]"));
+            if name.starts_with("inv:") {
+                inventory::event(name, payload);
+                return;
+            }
             let fields: Vec<String> = payload
                 .trim_start_matches('[')
                 .trim_end_matches(']')
@@ -647,6 +653,21 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
             console::key_down(wparam);
         }
         return keyboard;
+    }
+    if inventory::open() {
+        if message == WM_KEYDOWN {
+            inventory::key_down(wparam);
+        }
+        return keyboard;
+    }
+    if message == WM_KEYDOWN && !chat_open() && !menu_open() && lock().screen == Screen::Playing {
+        if wparam == 0x49 {
+            inventory::request_open();
+            return true;
+        }
+        if (0x31..=0x35).contains(&wparam) && inventory::hotbar_key(wparam) {
+            return true;
+        }
     }
     if MENU_OPEN.load(Ordering::Relaxed) && !MENU_SHOWN.load(Ordering::Relaxed) && message == WM_KEYDOWN && wparam == VK_F2 {
         MENU_SHOWN.store(true, Ordering::Relaxed);
@@ -815,6 +836,7 @@ fn paint_screens(p: &mut Painter) {
     }
     chat(p, &s, vh);
     screens::toasts(p, &s, vh, h);
+    inventory::paint(p, w, h);
     p.set_opacity(1.0);
 }
 

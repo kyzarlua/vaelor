@@ -194,7 +194,6 @@ struct Etat {
 }
 
 struct Cible {
-    id: u32,
     nom: String,
     etat: Etat,
 }
@@ -345,7 +344,7 @@ pub(super) fn event(name: &str, args: &str) {
         }
         "inv:cible" => {
             let etat = first.get("etat").map(etat_of).unwrap_or_default();
-            g.cible = Some(Cible { id: first.num("id") as u32, nom: first.text("nom"), etat });
+            g.cible = Some(Cible { nom: first.text("nom"), etat });
             if g.shop.take().is_some() || !g.right {
                 g.cur2 = 0;
             }
@@ -679,7 +678,7 @@ pub(super) fn paint(p: &mut Painter, w: f32, h: f32) {
         hints(p, u, x0, h - 50.0 * u, &[("Entrée", "Retirer"), ("Tab", "Inventaire"), ("Échap", "Fermer")]);
     } else {
         let two = g.two();
-        let lx = if two { x0 } else { x0 };
+        let lx = x0;
         tabs(p, u, lx, y0, g.tab);
         let ly = y0 + 50.0 * u;
         column(p, u, lx, ly, &left, g.cur, !g.right, g.pick, g.tab, etat.raccourcis);
@@ -705,7 +704,8 @@ pub(super) fn paint(p: &mut Painter, w: f32, h: f32) {
         p.rect(pr, CELL, 5.0 * u);
         if let Some(it) = shown {
             p.rect(Rect::new(pr.x + 8.0 * u, pr.y + 8.0 * u, 46.0 * u, 46.0 * u), hue(&it.nom), 6.0 * u);
-            p.text(&fit(p, &it.label, token(15.0 * u, true), 260.0 * u), pr.x + 64.0 * u, pr.y + 26.0 * u, token(15.0 * u, true), WHITE, false);
+            let title = fit(p, &it.label, token(15.0 * u, true), 260.0 * u);
+            p.text(&title, pr.x + 64.0 * u, pr.y + 26.0 * u, token(15.0 * u, true), WHITE, false);
             let sub = if it.prix > 0 { format!("{} $, {} kg", it.prix, kg(it.poids)) } else { format!("{} kg, quantité {}", kg(it.poids), it.n) };
             p.text(&sub, pr.x + 64.0 * u, pr.y + 46.0 * u, token(12.0 * u, false), MUTED, false);
         }
@@ -729,8 +729,7 @@ pub(super) fn paint(p: &mut Painter, w: f32, h: f32) {
     let bx = (w - (5.0 * size + 4.0 * 5.0 * u)) * 0.5;
     for k in 0..5 {
         let it = etat.items.iter().find(|i| i.id as usize == k + 1).cloned();
-        let lift = if g.pick.is_none() { 0.0 } else { 0.0 };
-        let r = Rect::new(bx + k as f32 * (size + 5.0 * u), h - 24.0 * u - size + lift, size, size);
+        let r = Rect::new(bx + k as f32 * (size + 5.0 * u), h - 24.0 * u - size, size, size);
         cell(p, u, r, it.as_ref(), false, false, false, Some(k + 1));
     }
 }
