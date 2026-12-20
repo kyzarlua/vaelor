@@ -685,6 +685,9 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
     if inventory::open() {
         if message == WM_KEYDOWN {
             inventory::key_down(wparam);
+            if !inventory::open() {
+                HELD_AFTER_CHAT.store(wparam, Ordering::Relaxed);
+            }
         }
         return keyboard;
     }
@@ -704,6 +707,9 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
     if jobs::open() {
         if message == WM_KEYDOWN {
             jobs::key_down(wparam);
+            if !jobs::open() {
+                HELD_AFTER_CHAT.store(wparam, Ordering::Relaxed);
+            }
         }
         return keyboard;
     }
@@ -722,6 +728,9 @@ pub fn window_message(message: u32, wparam: usize, lparam: isize) -> bool {
     if pause::open() {
         if message == WM_KEYDOWN {
             pause::key_down(wparam);
+            if !pause::open() {
+                HELD_AFTER_CHAT.store(wparam, Ordering::Relaxed);
+            }
         }
         return keyboard;
     }
