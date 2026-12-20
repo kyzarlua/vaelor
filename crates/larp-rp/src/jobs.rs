@@ -221,11 +221,11 @@ pub(crate) fn toggle() {
     lock().outbox.push(event("metier:menu", &[]));
 }
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn event(name: &str, args: &[String]) -> String {
+pub(crate) fn event(name: &str, args: &[String]) -> String {
     format!("EVENT {name}\t[{}]", args.join(","))
 }
 
@@ -233,7 +233,7 @@ fn hex4(chars: &mut std::str::Chars) -> u32 {
     u32::from_str_radix(&chars.by_ref().take(4).collect::<String>(), 16).unwrap_or(0xFFFD)
 }
 
-fn args(payload: &str) -> Vec<String> {
+pub(crate) fn args(payload: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = payload.trim().trim_start_matches('[').chars();
     while let Some(c) = chars.next() {
@@ -281,7 +281,7 @@ fn args(payload: &str) -> Vec<String> {
     out
 }
 
-fn lines(raw: Option<&String>) -> Vec<Vec<String>> {
+pub(crate) fn lines(raw: Option<&String>) -> Vec<Vec<String>> {
     raw.map(|r| r.split('\n').filter(|l| !l.is_empty()).map(|l| l.split('\t').map(str::to_string).collect()).collect()).unwrap_or_default()
 }
 
