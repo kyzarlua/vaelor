@@ -1,6 +1,9 @@
 Config = {
     distance_concession = 8.0,
     distance_cles = 5.0,
+    revente = 0.6,
+    fourriere = 750,
+    coffre = 20,
     modeles = {
         compacte = { label = "Citadine compacte", prix = 9000 },
         berline = { label = "Berline", prix = 18000 },

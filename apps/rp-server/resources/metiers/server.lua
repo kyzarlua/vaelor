@@ -1,4 +1,11 @@
 local duty = {}
+local calls = {}
+local cmds = {}
+local register = RegisterCommand
+local function RegisterCommand(name, fn, restricted)
+    cmds[name] = fn
+    register(name, fn, restricted)
+end
 
 local function key(id)
     local account = GetPlayerAccount(id)
@@ -170,6 +177,8 @@ RegisterCommand("urgence", function(src, args, raw)
             sent = sent + 1
         end
     end
+    table.insert(calls, 1, { id = src, nom = GetPlayerName(src), msg = raw, x = x, y = y, h = os.date("%H:%M") })
+    calls[9] = nil
     Notify(src, "911", sent > 0 and "Appel transmis aux services en service" or "Aucune unité disponible", "info")
     print(("911 de %s : %s"):format(GetPlayerName(src), raw))
 end)
@@ -255,4 +264,184 @@ RegisterCommand("societe", function(src, args)
         add_society(t.nom, math.floor(n))
     end
     Notify(src, "Société", ("%s : %s   (/societe retirer|deposer <montant>)"):format(Config.metiers[t.nom].label, money(society(t.nom))), "info")
+end)
+
+local function nearby(src)
+    local list = {}
+    for _, id in ipairs(GetPlayersNear(src, Config.distance_facture)) do
+        if id ~= src then
+            list[#list + 1] = { id = id, d = math.floor(GetDistance(src, id)) }
+        end
+    end
+    table.sort(list, function(a, b) return a.d < b.d end)
+    return list
+end
+
+local function send_menu(src)
+    local t = get(src)
+    if not t then
+        return
+    end
+    local m = Config.metiers[t.nom]
+    local team = {}
+    for _, id in ipairs(GetPlayers()) do
+        local o = get(id)
+        if o and duty[id] and o.nom == t.nom then
+            team[#team + 1] = GetPlayerName(id) .. "\t" .. m.grades[o.grade].label
+        end
+    end
+    local open = 0
+    for _, c in ipairs(calls) do
+        open = open + (c.pris and 0 or 1)
+    end
+    local _, list = bills(src)
+    TriggerClientEvent("metier:menu", src, t.nom, m.label, m.grades[t.grade].label, m.grades[t.grade].salaire, duty[src] and "1" or "0", m.grades[t.grade].patron and "1" or "0", m.urgence and "1" or "0", open, #list, table.concat(team, "\n"))
+end
+
+local function send_bills(src)
+    local _, list = bills(src)
+    local lines = {}
+    for i, f in ipairs(list) do
+        lines[i] = ("%s\t%s\t%d"):format(Config.metiers[f.societe] and Config.metiers[f.societe].label or f.societe, f.motif or "", f.montant)
+    end
+    local _, bank = exports.economie.getMoney(src)
+    TriggerClientEvent("metier:factures", src, bank or 0, table.concat(lines, "\n"))
+end
+
+local function send_society(src)
+    local t = boss(src)
+    if not t then
+        return
+    end
+    local lines = {}
+    for _, id in ipairs(GetPlayers()) do
+        local o = get(id)
+        if o and o.nom == t.nom then
+            lines[#lines + 1] = ("%s\t%s\t%d\t%s\t%s\t%s"):format(id, GetPlayerName(id), o.grade, Config.metiers[o.nom].grades[o.grade].label, duty[id] and "1" or "0", id == src and "1" or "0")
+        end
+    end
+    TriggerClientEvent("metier:societe", src, society(t.nom), Config.paie_minutes, Config.metiers[t.nom].grades[t.grade].salaire, table.concat(lines, "\n"))
+end
+
+local function send_calls(src)
+    local t = get(src)
+    if not t or not Config.metiers[t.nom].urgence then
+        return
+    end
+    local units = 0
+    for _, id in ipairs(GetPlayers()) do
+        local o = get(id)
+        if o and duty[id] and Config.metiers[o.nom].urgence then
+            units = units + 1
+        end
+    end
+    local x, y = GetPlayerCoords(src)
+    local lines = {}
+    for i, c in ipairs(calls) do
+        lines[i] = ("%s\t%s\t%d\t%s\t%s"):format(c.h, c.nom, math.floor(math.sqrt((c.x - x) ^ 2 + (c.y - y) ^ 2)), c.msg, c.pris and ("pris par " .. c.pris) or "")
+    end
+    TriggerClientEvent("metier:urgences", src, units, table.concat(lines, "\n"))
+end
+
+RegisterNetEvent("metier:menu", function(src)
+    send_menu(src)
+end)
+
+RegisterNetEvent("metier:clients", function(src)
+    local lines = {}
+    for _, c in ipairs(nearby(src)) do
+        lines[#lines + 1] = ("%s\t%s\t%d"):format(c.id, GetPlayerName(c.id), c.d)
+    end
+    TriggerClientEvent("metier:clients", src, table.concat(lines, "\n"))
+end)
+
+RegisterNetEvent("metier:service", function(src)
+    cmds.service(src, {})
+    send_menu(src)
+end)
+
+RegisterNetEvent("metier:facturer", function(src, id, n, motif)
+    cmds.facture(src, { tostring(id), tostring(n), tostring(motif or "") })
+end)
+
+RegisterNetEvent("metier:factures", function(src)
+    send_bills(src)
+end)
+
+RegisterNetEvent("metier:payer", function(src, i)
+    cmds.payerfacture(src, { tostring(i) })
+    send_bills(src)
+end)
+
+RegisterNetEvent("metier:urgences", function(src)
+    send_calls(src)
+end)
+
+RegisterNetEvent("metier:prendre", function(src, i)
+    local t = get(src)
+    local c = calls[tonumber(i) or 0]
+    if not t or not duty[src] or not Config.metiers[t.nom].urgence or not c or c.pris then
+        return
+    end
+    c.pris = GetPlayerName(src)
+    if GetPlayerName(c.id) == c.nom then
+        Notify(c.id, "911", ("%s (%s) est en route"):format(c.pris, Config.metiers[t.nom].label), "info")
+    end
+    Notify(src, "911", ("Appel pris : %s (pos %d, %d)"):format(c.nom, math.floor(c.x), math.floor(c.y)), "info")
+    send_calls(src)
+end)
+
+RegisterNetEvent("metier:alerte", function(src)
+    local t = get(src)
+    if not t or not duty[src] or not Config.metiers[t.nom].urgence then
+        Notify(src, "Radio", "Il faut être en service", "info")
+        return
+    end
+    local x, y = GetPlayerCoords(src)
+    for _, id in ipairs(GetPlayers()) do
+        local o = get(id)
+        if o and duty[id] and o.nom == t.nom then
+            Notify(id, "Alerte radio - " .. GetPlayerName(src), ("Demande de renfort (pos %d, %d)"):format(math.floor(x), math.floor(y)), "radio")
+        end
+    end
+end)
+
+RegisterNetEvent("metier:societe", function(src)
+    send_society(src)
+end)
+
+RegisterNetEvent("metier:depot", function(src, n)
+    cmds.societe(src, { "deposer", tostring(n) })
+    send_society(src)
+end)
+
+RegisterNetEvent("metier:retrait", function(src, n)
+    cmds.societe(src, { "retirer", tostring(n) })
+    send_society(src)
+end)
+
+RegisterNetEvent("metier:grade", function(src, id, grade)
+    cmds.recruter(src, { tostring(id), tostring(grade) })
+    send_society(src)
+end)
+
+RegisterNetEvent("metier:recruter", function(src)
+    local t = boss(src)
+    if not t then
+        return
+    end
+    for _, c in ipairs(nearby(src)) do
+        local o = get(c.id)
+        if o and o.nom ~= t.nom then
+            cmds.recruter(src, { tostring(c.id), "1" })
+            send_society(src)
+            return
+        end
+    end
+    Notify(src, "Métier", "Personne à recruter à proximité", "info")
+end)
+
+RegisterNetEvent("metier:virer", function(src, id)
+    cmds.virer(src, { tostring(id) })
+    send_society(src)
 end)

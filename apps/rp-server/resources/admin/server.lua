@@ -134,3 +134,122 @@ AddEventHandler("playerDropped", function(id)
         end
     end
 end)
+
+local frozen = {}
+
+local function parse_duration(word)
+    if not word then
+        return nil
+    end
+    if word:lower() == "perm" then
+        return 0
+    end
+    local n, unit = word:match("^(%d+)([mhj])$")
+    if not n then
+        return nil
+    end
+    return tonumber(n) * ({ m = 60, h = 3600, j = 86400 })[unit]
+end
+
+local function find_account(arg)
+    local id = tonumber(arg)
+    if id then
+        return GetPlayerAccount(id), id
+    end
+    return arg, nil
+end
+
+RegisterCommand("kick", function(src, args)
+    local target = tonumber(args[1])
+    local reason = table.concat(args, " ", 2)
+    if not target or not GetPlayerName(target) then
+        Notify(src, "Staff", "Usage : /kick <id> [raison]", "staff")
+        return
+    end
+    if reason == "" then
+        reason = "aucune raison"
+    end
+    to_staff("Kick", ("%s expulsé par %s : %s"):format(GetPlayerName(target), who(src), reason))
+    DropPlayer(target, "Expulsé : " .. reason)
+end, true)
+
+RegisterCommand("ban", function(src, args)
+    local account, target = find_account(args[1])
+    local seconds = parse_duration(args[2])
+    local reason = table.concat(args, " ", 3)
+    if not account or not seconds then
+        Notify(src, "Staff", "Usage : /ban <id|compte> <30m|2h|3j|perm> <raison>", "staff")
+        return
+    end
+    if reason == "" then
+        reason = "aucune raison"
+    end
+    SetKvp("ban:" .. account, json.encode({
+        jusqua = seconds > 0 and os.time() + seconds or 0,
+        raison = reason,
+        par = who(src),
+    }))
+    to_staff("Ban", ("%s banni par %s (%s) : %s"):format(account, who(src), args[2], reason))
+    if target then
+        DropPlayer(target, "Banni : " .. reason)
+    end
+end, true)
+
+RegisterCommand("unban", function(src, args)
+    local account = args[1]
+    if not account or not GetKvp("ban:" .. account) then
+        Notify(src, "Staff", "Usage : /unban <compte> (aucun ban trouvé)", "staff")
+        return
+    end
+    SetKvp("ban:" .. account, nil)
+    to_staff("Unban", ("%s débanni par %s"):format(account, who(src)))
+end, true)
+
+AddEventHandler("playerConnecting", function(account)
+    local raw = GetKvp("ban:" .. account)
+    local ban = raw and json.decode(raw)
+    if not ban then
+        return
+    end
+    if ban.jusqua == 0 then
+        return "Banni définitivement : " .. ban.raison
+    end
+    local reste = ban.jusqua - os.time()
+    if reste > 0 then
+        return ("Banni encore %d h : %s"):format(math.ceil(reste / 3600), ban.raison)
+    end
+    SetKvp("ban:" .. account, nil)
+end)
+
+RegisterCommand("goto", function(src, args)
+    local target = tonumber(args[1])
+    local x, y, z = GetPlayerCoords(target)
+    if src == 0 or not x then
+        Notify(src, "Staff", "Usage : /goto <id>", "staff")
+        return
+    end
+    TriggerClientEvent("admin:tp", src, x, y, z)
+    Notify(src, "Staff", "Téléportation vers " .. GetPlayerName(target), "staff")
+end, true)
+
+RegisterCommand("bring", function(src, args)
+    local target = tonumber(args[1])
+    local x, y, z = GetPlayerCoords(src)
+    if src == 0 or not target or not GetPlayerName(target) or not x then
+        Notify(src, "Staff", "Usage : /bring <id>", "staff")
+        return
+    end
+    TriggerClientEvent("admin:tp", target, x, y, z)
+    Notify(src, "Staff", GetPlayerName(target) .. " amené", "staff")
+end, true)
+
+RegisterCommand("freeze", function(src, args)
+    local target = tonumber(args[1])
+    if not target or not GetPlayerName(target) then
+        Notify(src, "Staff", "Usage : /freeze <id>", "staff")
+        return
+    end
+    frozen[target] = not frozen[target] or nil
+    TriggerClientEvent("admin:freeze", target, frozen[target] == true)
+    to_staff("Freeze", ("%s %s par %s"):format(GetPlayerName(target), frozen[target] and "gelé" or "libéré", who(src)))
+end, true)

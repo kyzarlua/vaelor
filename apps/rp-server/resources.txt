@@ -2,7 +2,15 @@ ensure economie
 ensure metiers
 ensure inventaire
 ensure vehicules
+ensure garderobe
+ensure garage
 ensure admin
 ensure accueil
 ensure immobilier
 ensure telephone
+ensure besoins
+ensure police
+ensure journal
+ensure apparence
+ensure logs
+ensure points
