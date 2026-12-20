@@ -71,7 +71,17 @@ struct Server {
     utc_offset: i64,
     country: Option<String>,
     lua: resources::Host,
+    queue: Vec<Waiting>,
 }
+
+struct Waiting {
+    account: String,
+    seen: Instant,
+    joined: Instant,
+    priority: bool,
+}
+
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(12);
 
 fn valid_part(s: &str) -> bool {
     let n = s.chars().count();
@@ -278,6 +288,9 @@ impl Server {
             }
             "NEWS" => self.news(from),
             "RULES" => self.text_file(from, "RULES", "regles.txt"),
+            "EVENTS" => self.event_list(from),
+            "CHARLIST" => self.char_list(from, rest),
+            "WAIT" => self.wait(from, rest),
             "POS" => {
                 let mut parts = rest.split(' ').filter_map(|v| v.parse::<f32>().ok());
                 if let (Some(player), Some(x), Some(y), Some(z)) =
@@ -930,10 +943,13 @@ impl Server {
             self.send(from, &format!("DENIED {reason}"));
             return;
         }
-        if self.players.len() >= self.max_players {
+        let ahead = self.enqueue(&account);
+        if self.players.len() + ahead >= self.max_players {
             self.send(from, "FULL");
+            self.send(from, &self.queue_line(&account));
             return;
         }
+        self.queue.retain(|w| w.account != account);
         if !self.tokens.contains_key(&account) {
             self.tokens.insert(account.clone(), token);
             let list: Vec<String> = self.tokens.iter().map(|(a, t)| format!("{a}\t{t}")).collect();
@@ -972,6 +988,74 @@ impl Server {
             reply.push_str(&format!("\n{}\t{name}", player.id));
         }
         self.send(from, &reply);
+    }
+
+    fn event_list(&self, from: SocketAddr) {
+        let now = self.local_now() - 3 * 3600;
+        let mut text = String::new();
+        for (_, when, title) in self.upcoming().into_iter().filter(|(at, _, _)| *at >= now) {
+            let line = format!("\n{when}\t{title}");
+            if text.len() + line.len() > NEWS_MAX {
+                break;
+            }
+            text.push_str(&line);
+        }
+        self.send(from, &format!("EVENTS{text}"));
+    }
+
+    fn credentials(&self, rest: &str) -> Option<String> {
+        let (raw_name, token) = rest.split_once('\t')?;
+        let account = clean_name(raw_name);
+        let token: String = token.chars().filter(char::is_ascii_alphanumeric).take(TOKEN_MAX).collect();
+        (!token.is_empty() && self.tokens.get(&account) == Some(&token)).then_some(account)
+    }
+
+    fn char_list(&self, from: SocketAddr, rest: &str) {
+        match self.credentials(rest) {
+            Some(account) => self.chars(from, &account),
+            None => self.send(from, "CHARS "),
+        }
+    }
+
+    fn enqueue(&mut self, account: &str) -> usize {
+        let now = Instant::now();
+        self.queue.retain(|w| now - w.seen < QUEUE_TIMEOUT);
+        if let Some(w) = self.queue.iter_mut().find(|w| w.account == account) {
+            w.seen = now;
+        } else {
+            let priority = self.role(account).is_some();
+            let at = if priority { self.queue.iter().take_while(|w| w.priority).count() } else { self.queue.len() };
+            self.queue.insert(at, Waiting { account: account.to_string(), seen: now, joined: now, priority });
+        }
+        self.queue.iter().position(|w| w.account == account).unwrap_or(0)
+    }
+
+    fn queue_line(&self, account: &str) -> String {
+        let free = self.max_players.saturating_sub(self.players.len());
+        let Some(i) = self.queue.iter().position(|w| w.account == account) else { return "READY".to_string() };
+        if i < free {
+            return "READY".to_string();
+        }
+        let me = &self.queue[i];
+        let gained = if me.priority { self.queue[i + 1..].iter().filter(|w| !w.priority && w.joined < me.joined).count() } else { 0 };
+        format!("QUEUE {} {} {} {gained}", i + 1 - free, self.queue.len() - free, u8::from(me.priority))
+    }
+
+    fn wait(&mut self, from: SocketAddr, rest: &str) {
+        let (raw_name, token) = rest.split_once('\t').unwrap_or((rest, ""));
+        let account = clean_name(raw_name);
+        if self.players.values().any(|p| p.account == account) {
+            self.queue.retain(|w| w.account != account);
+            self.send(from, "IN");
+            return;
+        }
+        let token: String = token.chars().filter(char::is_ascii_alphanumeric).take(TOKEN_MAX).collect();
+        if let Some(reason) = self.refused(&account, &token, from.ip()) {
+            self.send(from, &format!("DENIED {reason}"));
+            return;
+        }
+        self.enqueue(&account);
+        self.send(from, &self.queue_line(&account));
     }
 
     fn text_file(&self, from: SocketAddr, verb: &str, file: &str) {
@@ -1093,6 +1177,7 @@ fn main() {
         utc_offset,
         country,
         lua: resources::Host::new(&dir_copy),
+        queue: Vec::new(),
     };
     server.lua.start_all();
     server.apply_lua();

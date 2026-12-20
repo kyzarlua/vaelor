@@ -80,6 +80,7 @@ struct Config {
     title: String,
     id: String,
     voice_key: char,
+    slot: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +146,8 @@ struct State {
     me: Option<u32>,
     max: usize,
     full: bool,
+    queue: Option<String>,
+    auto_slot: bool,
     denied: Option<String>,
     last_heard: Option<Instant>,
     remotes: Vec<Remote>,
@@ -170,6 +173,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     me: None,
     max: 0,
     full: false,
+    queue: None,
+    auto_slot: false,
     denied: None,
     last_heard: None,
     remotes: Vec::new(),
@@ -227,13 +232,14 @@ fn config() -> Option<&'static Config> {
 fn load_config() -> Option<Config> {
     let file = std::env::current_exe().ok()?.with_file_name("rp.ini");
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    let (mut server, mut name, mut title, mut voice_key) = (None, None, None, 'N');
+    let (mut server, mut name, mut title, mut voice_key, mut slot) = (None, None, None, 'N', None);
     for line in text.lines() {
         if let Some((key, value)) = line.split_once('=') {
             match key.trim() {
                 "server" => server = Some(value.trim().to_string()),
                 "name" => name = Some(value.trim().to_string()),
                 "nom" => title = Some(value.trim().to_string()).filter(|t| !t.is_empty()),
+                "slot" => slot = value.trim().parse::<usize>().ok().filter(|v| *v < SLOTS),
                 "voice_key" => voice_key = value.trim().chars().next().filter(char::is_ascii_alphanumeric).unwrap_or('N'),
                 _ => {}
             }
@@ -246,7 +252,7 @@ fn load_config() -> Option<Config> {
         name = Some(v);
     }
     let server = server.filter(|s| !s.is_empty())?;
-    Some(Config { server, name: clean_name(name.as_deref().unwrap_or("")), title: title.unwrap_or_else(|| "Kyzar RP".to_string()), id: identity(), voice_key })
+    Some(Config { server, name: clean_name(name.as_deref().unwrap_or("")), title: title.unwrap_or_else(|| "Kyzar RP".to_string()), id: identity(), voice_key, slot })
 }
 
 fn server_title(s: &State) -> String {
@@ -482,6 +488,7 @@ fn receive(text: &str) {
                 s.me = parts.next().and_then(|v| v.parse().ok());
                 s.max = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
                 s.full = false;
+                s.queue = None;
                 s.denied = None;
                 set_screen(&mut s, Screen::Select);
                 system_line(&mut s, "Connecté au serveur".to_string());
@@ -502,6 +509,17 @@ fn receive(text: &str) {
             }
             if s.screen == Screen::Create {
                 set_screen(&mut s, Screen::Select);
+            }
+            if !s.auto_slot && s.screen == Screen::Select && let Some(slot) = config().and_then(|c| c.slot) {
+                s.auto_slot = true;
+                s.chosen = slot;
+                if s.chars[slot].is_some() {
+                    s.outbox.push(format!("PLAY {slot}"));
+                } else {
+                    s.form = Form::new();
+                    s.pending_look = None;
+                    set_screen(&mut s, Screen::Create);
+                }
             }
         }
         "ERR" => s.error = Some(rest.to_string()),
@@ -531,6 +549,12 @@ fn receive(text: &str) {
             if !s.full {
                 s.full = true;
                 system_line(&mut s, "Serveur complet".to_string());
+            }
+        }
+        "QUEUE" => {
+            let p: Vec<&str> = rest.split(' ').collect();
+            if let [pos, total, ..] = p[..] {
+                s.queue = Some(format!("File d'attente : position {pos} sur {total}"));
             }
         }
         "DENIED" => {

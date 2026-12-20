@@ -148,6 +148,8 @@ pub(super) fn connecting(p: &mut Painter, s: &State, w: f32, h: f32, vh: f32) {
         "Chargement de la ville".to_string()
     } else if let Some(reason) = &s.denied {
         format!("Connexion refusée : {reason}")
+    } else if let Some(line) = s.queue.as_ref().filter(|_| s.full) {
+        line.clone()
     } else if s.full {
         "Serveur complet : en attente d'une place".to_string()
     } else if t < 2.0 {
