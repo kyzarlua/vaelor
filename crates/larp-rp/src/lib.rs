@@ -657,6 +657,10 @@ pub fn pad_buttons(buttons: u32) {
     }
 }
 
+pub fn owns_pause() -> bool {
+    lock().screen == Screen::Playing
+}
+
 pub fn pressing_enter() -> bool {
     FIRST_PLAY.get().is_some_and(|t| {
         let ms = t.elapsed().as_millis();

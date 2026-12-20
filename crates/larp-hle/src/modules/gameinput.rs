@@ -1129,6 +1129,12 @@ impl Hub {
         let keys = hdr_shot_key(keys);
         let mut keys = bug_bundle_key(keys);
         larp_rp::pad_buttons(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
+        if larp_rp::owns_pause() {
+            keys.retain(|k| k.virtual_key != 0x1B);
+            for pad in pads.iter_mut().flatten() {
+                pad.buttons &= !0x1;
+            }
+        }
         if larp_rp::pressing_enter() && !keys.iter().any(|k| k.virtual_key == 0x0D) {
             keys.push(KeyState { scan_code: 0x1C, virtual_key: 0x0D, ..Default::default() });
         }
